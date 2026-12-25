@@ -41,9 +41,9 @@ Download the macOS archive from the [latest release](https://github.com/VELIR5/c
 In Terminal, open the download folder and run the following commands.
 
 ```bash
-mkdir -p codex-work-platform-v1.1.1 &&
-  tar -xzf codex-work-platform-v1.1.1-macos-arm64.tar.gz -C codex-work-platform-v1.1.1 &&
-  cd codex-work-platform-v1.1.1 &&
+mkdir -p codex-work-platform-v1.1.2 &&
+  tar -xzf codex-work-platform-v1.1.2-macos-arm64.tar.gz -C codex-work-platform-v1.1.2 &&
+  cd codex-work-platform-v1.1.2 &&
   chmod +x ./install-macos.command &&
   CWP_START=1 ./install-macos.command
 ```

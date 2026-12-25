@@ -42,9 +42,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install-windows.ps1 -Start
 从[最新版本](https://github.com/VELIR5/codex-work-platform/releases/latest)下载 macOS 压缩包并[核对校验值](docs/user-guide.md#verify-the-download)。在终端进入下载目录后运行以下命令。
 
 ```bash
-mkdir -p codex-work-platform-v1.1.1 &&
-  tar -xzf codex-work-platform-v1.1.1-macos-arm64.tar.gz -C codex-work-platform-v1.1.1 &&
-  cd codex-work-platform-v1.1.1 &&
+mkdir -p codex-work-platform-v1.1.2 &&
+  tar -xzf codex-work-platform-v1.1.2-macos-arm64.tar.gz -C codex-work-platform-v1.1.2 &&
+  cd codex-work-platform-v1.1.2 &&
   chmod +x ./install-macos.command &&
   CWP_START=1 ./install-macos.command
 ```

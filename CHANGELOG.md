@@ -2,11 +2,14 @@
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-12-25
+
 - Keep loaded activity searchable and ordered during live updates. Resume
   event streaming from the last snapshot and refresh after reconnection.
 - Distinguish successful submissions from refresh failures and stop reading
   oversized compatibility responses at the configured limit.
 - Clarify archive extraction and move macOS checks and packaging to macOS 15.
+- Update Playwright, Prettier, CodeQL and GitHub Actions for Node and artifacts.
 
 ## [1.1.1] - 2026-08-30
 
@@ -52,7 +55,8 @@
   verification.
 - English-first interface with a switchable Chinese locale.
 
-[Unreleased]: https://github.com/VELIR5/codex-work-platform/compare/v1.1.1...HEAD
+[Unreleased]: https://github.com/VELIR5/codex-work-platform/compare/v1.1.2...HEAD
+[1.1.2]: https://github.com/VELIR5/codex-work-platform/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/VELIR5/codex-work-platform/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/VELIR5/codex-work-platform/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/VELIR5/codex-work-platform/compare/v1.0.0...v1.0.1

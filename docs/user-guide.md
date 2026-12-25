@@ -26,15 +26,15 @@ before running the installer.
 Windows PowerShell:
 
 ```powershell
-(Get-FileHash .\codex-work-platform-v1.1.1-windows-x64.zip -Algorithm SHA256).Hash.ToLower()
-Get-Content .\codex-work-platform-v1.1.1-windows-x64.zip.sha256
+(Get-FileHash .\codex-work-platform-v1.1.2-windows-x64.zip -Algorithm SHA256).Hash.ToLower()
+Get-Content .\codex-work-platform-v1.1.2-windows-x64.zip.sha256
 ```
 
 macOS:
 
 ```bash
-shasum -a 256 codex-work-platform-v1.1.1-macos-arm64.tar.gz
-cat codex-work-platform-v1.1.1-macos-arm64.tar.gz.sha256
+shasum -a 256 codex-work-platform-v1.1.2-macos-arm64.tar.gz
+cat codex-work-platform-v1.1.2-macos-arm64.tar.gz.sha256
 ```
 
 Release scripts are checksum-verifiable but are not signed with a commercial
@@ -69,9 +69,9 @@ Default locations:
 ### macOS arm64
 
 ```bash
-mkdir -p codex-work-platform-v1.1.1 &&
-  tar -xzf codex-work-platform-v1.1.1-macos-arm64.tar.gz -C codex-work-platform-v1.1.1 &&
-  cd codex-work-platform-v1.1.1 &&
+mkdir -p codex-work-platform-v1.1.2 &&
+  tar -xzf codex-work-platform-v1.1.2-macos-arm64.tar.gz -C codex-work-platform-v1.1.2 &&
+  cd codex-work-platform-v1.1.2 &&
   chmod +x ./install-macos.command &&
   CWP_START=1 ./install-macos.command
 ```

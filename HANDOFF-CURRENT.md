@@ -1,4 +1,13 @@
-# Codex Work Platform 当前交接文档
+# Codex Work Platform 发布交接
+
+## v1.1.2
+
+查看 [发布页](https://github.com/VELIR5/codex-work-platform/releases/tag/v1.1.2)、
+[安装与升级指南](docs/user-guide.md)和[变更记录](CHANGELOG.md)。
+校验下载时使用同一版本、同一平台的同名 `.sha256` 文件。
+Windows、macOS 和 Linux 的全新实体机验收仍待完成。
+
+## v1.1.1 历史记录
 
 以下安装包哈希和验收数据记录的是 2026-09-02 的发布状态。主线后续修改见 [CHANGELOG](CHANGELOG.md)。
 
