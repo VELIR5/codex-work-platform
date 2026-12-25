@@ -32,6 +32,7 @@ export class CompatClient {
       response = await this.fetchImpl(this.target(relativePath), {
         method,
         headers,
+        redirect: "error",
         ...(body === undefined ? {} : { body }),
         signal: AbortSignal.timeout(timeoutMs),
       });
@@ -39,15 +40,20 @@ export class CompatClient {
       if (error?.message === "COMPAT_ORIGIN_INVALID") throw error;
       throw Error("COMPAT_UNAVAILABLE");
     }
-    let bytes;
+    if (!response.body) return { response, bytes: Buffer.alloc(0) };
+    const chunks = [];
+    let size = 0;
     try {
-      bytes = Buffer.from(await response.arrayBuffer());
+      for await (const chunk of response.body) {
+        size += chunk.byteLength;
+        if (size > this.responseLimit) break;
+        chunks.push(chunk);
+      }
     } catch {
       throw Error("COMPAT_UNAVAILABLE");
     }
-    if (bytes.length > this.responseLimit)
-      throw Error("UPSTREAM_RESPONSE_TOO_LARGE");
-    return { response, bytes };
+    if (size > this.responseLimit) throw Error("UPSTREAM_RESPONSE_TOO_LARGE");
+    return { response, bytes: Buffer.concat(chunks, size) };
   }
 
   async requestJson(relativePath, options = {}) {

@@ -290,14 +290,19 @@ const onboardingContracts = [
     path: "README.md",
     patterns: [
       /releases\/latest/,
-      /Windows ZIP/,
+      /windows-x64\.zip/i,
       /Keep the launcher window open/,
       /docs\/user-guide\.md/,
     ],
   },
   {
     path: "README.zh-CN.md",
-    patterns: [/releases\/latest/, /Windows ZIP/, /保持启动窗口或终端打开/],
+    patterns: [
+      /releases\/latest/,
+      /windows-x64\.zip/i,
+      /保持启动窗口(?:或终端)?打开/,
+      /docs\/user-guide\.md/,
+    ],
   },
   {
     path: "installer/install-windows.cmd",

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- Keep loaded activity searchable and ordered during live updates. Resume
+  event streaming from the last snapshot and refresh after reconnection.
+- Distinguish successful submissions from refresh failures and stop reading
+  oversized compatibility responses at the configured limit.
+- Clarify archive extraction and move macOS checks and packaging to macOS 15.
+
 ## [1.1.1] - 2026-08-30
 
 - Fix Windows Codex App Server startup for PATH commands and `.cmd` wrappers,

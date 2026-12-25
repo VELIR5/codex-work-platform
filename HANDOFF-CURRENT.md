@@ -1,6 +1,7 @@
 # Codex Work Platform 当前交接文档
 
-更新时间：2026-09-02  
+以下安装包哈希和验收数据记录的是 2026-09-02 的发布状态。主线后续修改见 [CHANGELOG](CHANGELOG.md)。
+
 适用版本：`1.1.1`  
 仓库：[VELIR5/codex-work-platform](https://github.com/VELIR5/codex-work-platform)
 
@@ -10,13 +11,11 @@
 App Server 启动、环境验证超时、首次使用引导、安装脚本、Windows ZIP 发布和
 Windows 路径绑定问题。
 
-当前本机服务保持停止状态，19737 和 19738 均未监听。正式数据库和历史状态
-文件没有被本轮测试修改。
+接手时请重新检查本机服务、端口和数据状态。
 
 ## 2. GitHub 与版本
 
-- 当前主分支提交：`ad8a31e0cbde3fd1ed3c7875fc954f7f1949bd13`
-- `main` 与远端同步，工作区应保持干净。
+- 发布标签 `v1.1.1` 指向提交 `ad8a31e0cbde3fd1ed3c7875fc954f7f1949bd13`。
 - 已合并 PR：[PR #4](https://github.com/VELIR5/codex-work-platform/pull/4)
 - 当前 Release：[v1.1.1](https://github.com/VELIR5/codex-work-platform/releases/tag/v1.1.1)
 - 应用版本：`1.1.1`
@@ -106,10 +105,11 @@ supervisor
 ### macOS arm64
 
 ```bash
-tar -xzf codex-work-platform-v1.1.1-macos-arm64.tar.gz
-cd <extracted-directory>
-chmod +x ./install-macos.command
-CWP_START=1 ./install-macos.command
+mkdir -p codex-work-platform-v1.1.1 &&
+  tar -xzf codex-work-platform-v1.1.1-macos-arm64.tar.gz -C codex-work-platform-v1.1.1 &&
+  cd codex-work-platform-v1.1.1 &&
+  chmod +x ./install-macos.command &&
+  CWP_START=1 ./install-macos.command
 ```
 
 默认目录：

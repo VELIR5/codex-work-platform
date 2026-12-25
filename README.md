@@ -10,8 +10,8 @@ Codex Work Platform is a local-first desktop workbench for planning and running
 Codex workflows. It provides projects, workflows, approvals, live progress,
 conversation history, artifacts, backups, and recoverable installation.
 
-Your data stays on your computer. The workbench does not require a third-party
-API key or cloud collaboration account.
+The workbench stores project records locally. Codex tasks can send prompts and
+relevant files to the model service. No third-party API key is required.
 
 ## Requirements
 
@@ -23,13 +23,13 @@ API key or cloud collaboration account.
 Before installing, run `node --version`, `codex --version`, `codex login`, and
 `codex login status`. The last command should report `Logged in using ChatGPT`.
 
-## Install And Start
+## Install and start
 
 ### Windows
 
-1. Download the Windows ZIP from the [latest release](https://github.com/VELIR5/codex-work-platform/releases/latest).
-2. Verify its neighboring `.sha256` file, then extract the ZIP completely.
-3. Double-click `install-windows.cmd`, or run this in PowerShell:
+1. Download the Windows ZIP ending in `windows-x64.zip` and its `.sha256` file from the [latest release](https://github.com/VELIR5/codex-work-platform/releases/latest).
+2. [Verify the checksum](docs/user-guide.md#verify-the-download), then extract the ZIP completely.
+3. Double-click `install-windows.cmd`, or run this in PowerShell from the extracted folder:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install-windows.ps1 -Start
@@ -37,13 +37,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install-windows.ps1 -Start
 
 ### macOS arm64
 
-Download and verify the macOS archive from the [latest release](https://github.com/VELIR5/codex-work-platform/releases/latest), then run:
+Download the macOS archive from the [latest release](https://github.com/VELIR5/codex-work-platform/releases/latest) and [verify its checksum](docs/user-guide.md#verify-the-download).
+In Terminal, open the download folder and run the following commands.
 
 ```bash
-tar -xzf codex-work-platform-v1.1.1-macos-arm64.tar.gz
-cd <extracted-directory>
-chmod +x ./install-macos.command
-CWP_START=1 ./install-macos.command
+mkdir -p codex-work-platform-v1.1.1 &&
+  tar -xzf codex-work-platform-v1.1.1-macos-arm64.tar.gz -C codex-work-platform-v1.1.1 &&
+  cd codex-work-platform-v1.1.1 &&
+  chmod +x ./install-macos.command &&
+  CWP_START=1 ./install-macos.command
 ```
 
 The browser opens when the workbench is ready. Keep the launcher window open
@@ -65,7 +67,7 @@ The first environment check performs a real read-only test and may take up to
 two minutes. If App Server is unavailable but Local Codex CLI is ready, the
 workbench selects the local CLI automatically.
 
-## Stop, Backup, And Upgrade
+## Restart, back up and upgrade
 
 Run the generated `start-workbench.cmd` or `start-workbench.command` launcher
 again after a restart. For stopping, backup, upgrade, diagnostics, autostart,

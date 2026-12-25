@@ -28,6 +28,7 @@ test("compat client bounds JSON requests and preserves proxy metadata", async ()
     body: { input: true },
   });
   assert.equal(proxied.status, 201);
+  assert.equal(observed.init.redirect, "error");
   assert.equal(observed.init.headers["idempotency-key"], "retry-1");
   assert.deepEqual(JSON.parse(observed.init.body), { input: true });
 });
@@ -54,6 +55,34 @@ test("compat client fails closed on cross-origin and oversized responses", async
     client.request("/api/test"),
     /UPSTREAM_RESPONSE_TOO_LARGE/,
   );
+});
+
+test("compat stops reading a streamed response as soon as it exceeds the limit", async () => {
+  let cancelled = false;
+  const client = new CompatClient({
+    baseUrl: "http://127.0.0.1:19737",
+    responseLimit: 3,
+    fetchImpl: async () =>
+      new Response(
+        new ReadableStream(
+          {
+            start(controller) {
+              controller.enqueue(Uint8Array.of(1, 2));
+              controller.enqueue(Uint8Array.of(3, 4));
+            },
+            pull(controller) {
+              controller.error(Error("unexpected extra read"));
+            },
+            cancel() {
+              cancelled = true;
+            },
+          },
+          { highWaterMark: 0 },
+        ),
+      ),
+  });
+  await assert.rejects(client.request("/"), /UPSTREAM_RESPONSE_TOO_LARGE/);
+  assert.equal(cancelled, true);
 });
 
 test("compat readiness returns a safe degraded status", async () => {

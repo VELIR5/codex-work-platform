@@ -214,6 +214,50 @@ try {
     throw Error(`E2E_PANEL_NOT_LIGHT:${JSON.stringify(metrics)}`);
   if (metrics.transcriptBackground !== "rgb(244, 250, 255)")
     throw Error(`E2E_TRANSCRIPT_NOT_LIGHT:${JSON.stringify(metrics)}`);
+  const activityEvent = (sequence) => ({
+    sequence,
+    type: sequence === 1 ? "OLDER_ENTRY" : "RECENT_ENTRY",
+    timestamp: new Date().toISOString(),
+  });
+  await page.route("**/api/p10/state?*", async (route) => {
+    const response = await route.fetch();
+    const state = await response.json();
+    await route.fulfill({
+      json: {
+        ...state,
+        latestEventSequence: 3,
+        eventTotal: 3,
+        events: [activityEvent(2), activityEvent(3)],
+      },
+    });
+  });
+  await page.route("**/api/p10/events?before=2&*", (route) =>
+    route.fulfill({
+      json: { events: [activityEvent(1)], hasMoreBefore: false },
+    }),
+  );
+  await page.reload({ waitUntil: "networkidle" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.locator('[data-view="activity"]').click();
+  await page.locator("#event-filter").fill("older");
+  await page.locator("#load-more-events").click();
+  const rows = page.locator("#event-list li");
+  await rows
+    .filter({ hasText: "OLDER_ENTRY" })
+    .first()
+    .waitFor({ timeout: 5000 });
+  if (
+    (await rows.count()) !== 1 ||
+    (await page.locator("#load-more-events").isEnabled())
+  )
+    throw Error("E2E_HISTORY_FILTER_FAILED");
+  await page.locator("#event-filter").fill("");
+  if (
+    (await rows.allTextContents()).map((row) => row.split(" ")[0]).join() !==
+    "#3,#2,#1"
+  )
+    throw Error("E2E_HISTORY_ORDER_FAILED");
+  if (errors.length) throw Error(`E2E_CONSOLE_ERRORS:${errors.join(" | ")}`);
   console.log(JSON.stringify({ ok: true, metrics }));
   await browser.close();
 } finally {

@@ -359,7 +359,10 @@ let selectedConversationId = "";
 let statePromise = null;
 let stateReloadTimer = null;
 let eventAfter = 0;
-let eventBefore = Number.MAX_SAFE_INTEGER;
+let visibleEvents = [];
+let loadingHistory = false;
+let eventWindow = 200;
+let reloadPending = false;
 let toastTimer = null;
 let conversationRequest = null;
 let briefRequest = null;
@@ -499,7 +502,15 @@ async function api(url, options = {}) {
     signal: requestOptions.signal || timeoutSignal,
     cache: requestOptions.cache || "no-store",
   });
-  const payload = await response.json().catch(() => ({}));
+  const payload =
+    response.status === 204
+      ? {}
+      : await response.json().catch((error) => {
+          if (error.name === "AbortError" || error.name === "TimeoutError")
+            throw error;
+          if (response.ok) throw Error("INVALID_JSON_RESPONSE");
+          return {};
+        });
   if (!response.ok) throw Error(payload.code || `HTTP_${response.status}`);
   return payload;
 }
@@ -1066,17 +1077,28 @@ function renderApprovals() {
     overview.append(p);
   }
 }
+function mergeEvents(events) {
+  const bySequence = new Map(
+    visibleEvents.map((event) => [event.sequence, event]),
+  );
+  for (const event of events) bySequence.set(event.sequence, event);
+  visibleEvents = [...bySequence.values()]
+    .sort((a, b) => b.sequence - a.sequence)
+    .slice(0, eventWindow);
+}
 function renderEvents() {
+  $("load-more-events").disabled =
+    loadingHistory ||
+    !visibleEvents.length ||
+    visibleEvents.length >= latest.eventTotal;
   const query = $("event-filter")?.value.trim().toLowerCase() || "";
   const list = clear($("event-list"));
-  (latest?.events || [])
+  visibleEvents
     .filter(
       (event) =>
         !query ||
         `${event.type} ${event.summary || ""}`.toLowerCase().includes(query),
     )
-    .slice()
-    .reverse()
     .forEach((event) => {
       const row = document.createElement("li");
       row.textContent = `#${event.sequence} · ${event.type} · ${new Date(event.timestamp || event.createdAt).toLocaleString()}`;
@@ -1085,7 +1107,11 @@ function renderEvents() {
   if (!list.children.length) {
     const p = document.createElement("li");
     p.className = "empty";
-    p.textContent = t("noEvents");
+    p.textContent = query
+      ? locale === "zh-CN"
+        ? "已加载的事件中没有匹配项。"
+        : "No matches in loaded events."
+      : t("noEvents");
     list.append(p);
   }
 }
@@ -1187,12 +1213,24 @@ function render() {
   $("nav-approval-count").textContent = String(pending);
 }
 async function loadState() {
-  if (statePromise) return statePromise;
+  if (statePromise) {
+    reloadPending = true;
+    return statePromise;
+  }
   statePromise = api("/api/p10/state?eventLimit=200")
     .then((data) => {
       latest = data;
-      eventAfter = Number(data.latestEventSequence || eventAfter);
-      eventBefore = Number(data.events?.[0]?.sequence || eventBefore);
+      const events = data.events || [];
+      if (
+        !events.length ||
+        data.latestEventSequence < eventAfter ||
+        (eventAfter && events[0].sequence > eventAfter + 1)
+      ) {
+        visibleEvents = [];
+        eventWindow = 200;
+      }
+      eventAfter = Number(data.latestEventSequence || 0);
+      mergeEvents(events);
       $("freshness").textContent =
         `${t("updated")}${new Date().toLocaleTimeString()}`;
       render();
@@ -1204,12 +1242,19 @@ async function loadState() {
     })
     .finally(() => {
       statePromise = null;
+      if (reloadPending) {
+        reloadPending = false;
+        scheduleStateLoad();
+      }
     });
   return statePromise;
 }
 function scheduleStateLoad() {
-  clearTimeout(stateReloadTimer);
-  stateReloadTimer = setTimeout(() => void loadState(), 120);
+  if (stateReloadTimer !== null) return;
+  stateReloadTimer = setTimeout(() => {
+    stateReloadTimer = null;
+    void loadState().catch(() => {});
+  }, 120);
 }
 async function loadProjects() {
   try {
@@ -1351,13 +1396,23 @@ async function act(url, body, method = "POST") {
   try {
     await api(url, { method, body: JSON.stringify(body) });
     showToast(t("actionSubmitted"));
-    await loadState();
-    if (url.includes("/api/projects")) await loadProjects();
-    return true;
   } catch (error) {
     showToast(`${t("actionFailed")}${error.message}`, "error");
     return false;
   }
+  try {
+    await loadState();
+    if (url.includes("/api/projects")) await loadProjects();
+  } catch {
+    showToast(
+      locale === "zh-CN"
+        ? "操作已提交，刷新失败。请刷新页面查看结果。"
+        : "Submitted. Reload the page to see the result.",
+      "error",
+    );
+    scheduleStateLoad();
+  }
+  return true;
 }
 async function verifyEnvironment() {
   const buttons = [$("verify-environment"), $("onboarding-verify")].filter(
@@ -1608,24 +1663,20 @@ function bindForms() {
     }
   });
   $("load-more-events").addEventListener("click", async () => {
+    const before = visibleEvents.at(-1)?.sequence;
+    if (!before || loadingHistory) return;
+    loadingHistory = true;
+    $("load-more-events").disabled = true;
     try {
-      const payload = await api(
-        `/api/p10/events?before=${eventBefore}&limit=500`,
-      );
-      const list = $("event-list");
-      const rows = payload.events
-        .slice()
-        .reverse()
-        .map((event) => {
-          const row = document.createElement("li");
-          row.textContent = `#${event.sequence} · ${event.type} · ${new Date(event.timestamp || event.createdAt).toLocaleString()}`;
-          return row;
-        });
-      rows.reverse().forEach((row) => list.prepend(row));
-      eventBefore = Number(payload.nextBefore || eventBefore);
-      $("load-more-events").disabled = !payload.hasMoreBefore;
+      const payload = await api(`/api/p10/events?before=${before}&limit=500`);
+      if (!visibleEvents.some((event) => event.sequence === before)) return;
+      eventWindow = visibleEvents.length + payload.events.length + 200;
+      mergeEvents(payload.events);
     } catch (error) {
       showToast(error.message, "error");
+    } finally {
+      loadingHistory = false;
+      renderEvents();
     }
   });
   $("event-filter").addEventListener("input", renderEvents);
@@ -1678,14 +1729,17 @@ async function boot() {
   }
   await Promise.all([loadState(), loadProjects(), loadSettings()]);
   void loadEnvironment();
-  const stream = new EventSource("/api/p10/events/stream");
+  const stream = new EventSource(`/api/p10/events/stream?after=${eventAfter}`);
+  let reconnecting = false;
   stream.onopen = () => {
+    if (reconnecting) scheduleStateLoad();
+    reconnecting = false;
     $("live-status").textContent = t("live");
   };
   stream.onmessage = scheduleStateLoad;
   stream.onerror = () => {
+    reconnecting = true;
     $("live-status").textContent = t("disconnected");
   };
-  $("live-status").textContent = t("live");
 }
 boot().catch((error) => showToast(error.message, "error"));

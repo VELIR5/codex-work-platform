@@ -22,7 +22,7 @@ jobs:
             node: "22.x"
           - os: windows-latest
             node: "22.x"
-          - os: macos-14
+          - os: macos-15
             node: "22.x"
           - os: ubuntu-latest
             node: "24.x"

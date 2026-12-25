@@ -5,7 +5,7 @@
 Codex 工作台是一套本机优先的 Codex 工作流工具，支持项目、工作流、审批、
 实时进度、会话历史、产物、备份和可恢复安装。
 
-数据保存在你的电脑上，不要求第三方 API Key，也不提供云端多人协作。
+项目记录保存在本机。执行任务时，Codex 可能将提示词和相关文件内容发送给模型服务。无需第三方 API Key。
 
 ## 环境要求
 
@@ -29,9 +29,9 @@ codex login status
 
 ### Windows
 
-1. 从[最新版 Release](https://github.com/VELIR5/codex-work-platform/releases/latest)下载 Windows ZIP。
-2. 运行前核对压缩包旁的 `.sha256` 文件并完整解压。
-3. 双击 `install-windows.cmd`，或在 PowerShell 中运行：
+1. 从[最新版本](https://github.com/VELIR5/codex-work-platform/releases/latest)下载以 `windows-x64.zip` 结尾的 Windows ZIP 和对应的 `.sha256` 文件。
+2. [核对校验值](docs/user-guide.md#verify-the-download)后完整解压。
+3. 双击 `install-windows.cmd`，或在解压目录打开 PowerShell 并运行以下命令。
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install-windows.ps1 -Start
@@ -39,13 +39,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install-windows.ps1 -Start
 
 ### macOS arm64
 
-从[最新版 Release](https://github.com/VELIR5/codex-work-platform/releases/latest)下载 macOS 压缩包，核对 `.sha256` 后运行：
+从[最新版本](https://github.com/VELIR5/codex-work-platform/releases/latest)下载 macOS 压缩包并[核对校验值](docs/user-guide.md#verify-the-download)。在终端进入下载目录后运行以下命令。
 
 ```bash
-tar -xzf codex-work-platform-v1.1.1-macos-arm64.tar.gz
-cd <解压后的目录>
-chmod +x ./install-macos.command
-CWP_START=1 ./install-macos.command
+mkdir -p codex-work-platform-v1.1.1 &&
+  tar -xzf codex-work-platform-v1.1.1-macos-arm64.tar.gz -C codex-work-platform-v1.1.1 &&
+  cd codex-work-platform-v1.1.1 &&
+  chmod +x ./install-macos.command &&
+  CWP_START=1 ./install-macos.command
 ```
 
 服务就绪后浏览器会自动打开。使用期间请保持启动窗口或终端打开；按

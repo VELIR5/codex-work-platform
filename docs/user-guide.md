@@ -69,10 +69,11 @@ Default locations:
 ### macOS arm64
 
 ```bash
-tar -xzf codex-work-platform-v1.1.1-macos-arm64.tar.gz
-cd <extracted-directory>
-chmod +x ./install-macos.command
-CWP_START=1 ./install-macos.command
+mkdir -p codex-work-platform-v1.1.1 &&
+  tar -xzf codex-work-platform-v1.1.1-macos-arm64.tar.gz -C codex-work-platform-v1.1.1 &&
+  cd codex-work-platform-v1.1.1 &&
+  chmod +x ./install-macos.command &&
+  CWP_START=1 ./install-macos.command
 ```
 
 Keep the Terminal window open while using the foreground service. If Finder
