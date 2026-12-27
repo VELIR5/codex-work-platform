@@ -145,6 +145,11 @@ Interrupted jobs require inspection. All commands below use the prefix
 | Apply the preview                        | `retention --data ../pilot/data --days 90 --confirm PREVIEW_DIGEST`                            |
 | Verify exported ledger                   | `verify-audit --file events.ndjson --sha256 LAST_RECORD_DIGEST`                                |
 
+After restoring, run `verify-anchor --data ../pilot/restored --sequence N --sha256 LAST_RECORD_DIGEST`
+with the record count and last digest from the latest independent receipt.
+`AUDIT_ANCHOR_MISMATCH` indicates missing or divergent history. Preserve both
+copies and reconcile the recovery point before resuming service.
+
 Protect database backups as sensitive data. Manage source files, access keys and Codex
 credentials separately. Restore only trusted backups at the same workspace location using
 an independently retained digest. Reissue all access keys. Run one instance at a time.

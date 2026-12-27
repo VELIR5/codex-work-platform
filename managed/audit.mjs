@@ -110,6 +110,19 @@ export function verifyLedger(db, instance) {
   return receipt;
 }
 
+export function verifyAnchor(db, sequence, expected) {
+  const anchor = Number(sequence);
+  if (
+    !Number.isSafeInteger(anchor) ||
+    anchor < 1 ||
+    !/^[a-f0-9]{64}$/.test(expected || "")
+  )
+    throw Error("AUDIT_ANCHOR_INVALID");
+  const row = db.prepare("SELECT hash FROM audit WHERE sequence=?").get(anchor);
+  if (!row || row.hash !== expected) throw Error("AUDIT_ANCHOR_MISMATCH");
+  return { sequence: anchor, hash: expected };
+}
+
 export async function verifyExport(file, expected) {
   const check = verifier();
   const lines = createInterface({

@@ -5,7 +5,7 @@ import { writeFile, readFile, appendFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fixture, samplePolicy } from "./managed-fixture.mjs";
-import { verifyExport, verifyLedger } from "../managed/audit.mjs";
+import { verifyExport, verifyLedger, verifyAnchor } from "../managed/audit.mjs";
 import {
   openStore,
   issue,
@@ -265,6 +265,8 @@ test("offline administration rotates credentials, rejects stale backups and does
     const fresh = (await readFile(path.join(f.keys, "new"), "utf8")).trim();
     assert.equal(authenticate(store, "alex", fresh).id, "alex");
     const receipt = backup(store, file);
+    const latest = verifyLedger(store.db, store.instance);
+    assert.ok(latest.sequence > receipt.receipt.sequence);
     assert.throws(
       () => restore(file, receipt.sha256, f.home),
       /EMPTY_DATA_FOLDER/,
@@ -273,6 +275,18 @@ test("offline administration rotates credentials, rejects stale backups and does
     assert.equal(result.keysRevoked, true);
     const recovered = openStore(f.restoreDir);
     try {
+      assert.equal(
+        verifyAnchor(
+          recovered.db,
+          receipt.receipt.sequence,
+          receipt.receipt.hash,
+        ).hash,
+        receipt.receipt.hash,
+      );
+      assert.throws(
+        () => verifyAnchor(recovered.db, latest.sequence, latest.hash),
+        /ANCHOR_MISMATCH/,
+      );
       assert.equal(
         authenticate(recovered, "river", f.accounts.reviewer.key),
         null,

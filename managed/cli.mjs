@@ -12,7 +12,7 @@ import {
   retention,
   packageRoot,
 } from "./store.mjs";
-import { verifyLedger, verifyExport } from "./audit.mjs";
+import { verifyLedger, verifyExport, verifyAnchor } from "./audit.mjs";
 import { managedServer } from "./server.mjs";
 import { managedRunner } from "./runner.mjs";
 import { defaultPolicy, requireCondition, directory } from "./policy.mjs";
@@ -34,6 +34,7 @@ const usage = {
   "verify-backup": "file sha256",
   restore: "file sha256 data",
   "verify-audit": "file sha256",
+  "verify-anchor": "data sequence sha256",
   "recover-lock": "data",
 };
 const print = (value) => process.stdout.write(JSON.stringify(value) + "\n");
@@ -110,6 +111,11 @@ async function main([command, ...argv]) {
     store = openStore(data);
     const { db, root, instance, policy } = store;
     switch (command) {
+      case "verify-anchor":
+        return {
+          anchor: verifyAnchor(db, args.sequence, args.sha256),
+          current: verifyLedger(db, instance),
+        };
       case "issue":
         return issue(store, args.id, args.role, absolute(args.out));
       case "revoke":

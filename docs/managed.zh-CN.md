@@ -127,6 +127,9 @@ node --experimental-sqlite managed/cli.mjs serve --data ../pilot/data
 | 预览 90 天前已结束任务的清理范围     | `retention --data ../pilot/data --days 90`                                                     |
 | 按预览回执清理                       | `retention --data ../pilot/data --days 90 --confirm PREVIEW_DIGEST`                            |
 | 核对导出记录                         | `verify-audit --file events.ndjson --sha256 LAST_RECORD_DIGEST`                                |
+| 核对历史回执                         | `verify-anchor --data ../pilot/data --sequence N --sha256 LAST_RECORD_DIGEST`                  |
+
+将导出时的记录数作为 N，将该次回执的末条摘要作为 LAST_RECORD_DIGEST。每次恢复后用最近一次独立留存的回执核对。若出现 `AUDIT_ANCHOR_MISMATCH`，可能恢复到了更早的记录或另一个分支。请先保留双方证据并核对恢复点，确认缺失范围后再投入使用。
 
 备份包含工作台数据库中的任务内容、补丁、历史决策、权限摘要与审计记录。项目源文件、外部密钥、Codex 登录与策略副本需分开管理。仅用受信任的备份及另行保管的校验值恢复到同一工作区路径，恢复后全部身份需重新签发密钥。不要让新旧实例同时操作同一工作区。升级时先备份，验证新包，在新目录运行 `doctor`，再启动。回退时停机并用上一版及其备份在空目录恢复。
 
