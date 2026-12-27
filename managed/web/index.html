@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>Codex Work Platform · VELIR5</title>
+    <link rel="stylesheet" href="/styles.css" />
+    <link rel="icon" href="data:," />
+  </head>
+  <body>
+    <a href="#main" class="skip" data-copy="skip">跳到工作区</a>
+    <header>
+      <div class="brand">
+        <svg
+          viewBox="0 0 40 40"
+          width="36"
+          height="36"
+          aria-hidden="true"
+          fill="none"
+        >
+          <rect x="1" y="1" width="38" height="38" rx="10" fill="#134d41" />
+          <path
+            d="M11 13h12l6 7-6 7H11l6-7z"
+            stroke="white"
+            stroke-width="2.5"
+            stroke-linejoin="round"
+          />
+          <circle cx="17" cy="20" r="2.8" fill="#aff275" />
+        </svg>
+        <div>
+          Codex Work Platform
+          <small data-copy="independent">VELIR5 独立开发 · 第三方应用</small>
+        </div>
+      </div>
+      <div class="tools">
+        <button id="language" class="plain" type="button">English</button>
+        <button id="signout" class="secondary" hidden data-copy="signout">
+          锁定并切换
+        </button>
+      </div>
+    </header>
+    <section id="access">
+      <div class="intro">
+        <p class="kicker">VELIR5 &nbsp; / &nbsp; MANAGED</p>
+        <h1 data-copy="welcome">受管工作台</h1>
+        <p data-copy="intro">
+          在本机登记项目，分开任务执行与审批，保留可核验的操作记录。
+        </p>
+        <ol id="sequence">
+          <li><b>01</b><span data-copy="requestStep">提交范围</span></li>
+          <li><b>02</b><span data-copy="approveStep">独立审批</span></li>
+          <li><b>03</b><span data-copy="reviewStep">运行与验收</span></li>
+          <li><b>04</b><span data-copy="exportStep">审计留存</span></li>
+        </ol>
+      </div>
+      <form id="login" class="panel">
+        <h2 data-copy="login">登录工作台</h2>
+        <p data-copy="credentials">使用管理员分配的本地身份和访问密钥。</p>
+        <label
+          ><span data-copy="identity">身份标识</span
+          ><input
+            name="id"
+            required
+            maxlength="48"
+            spellcheck="false"
+            autocapitalize="none"
+            autocomplete="username"
+        /></label>
+        <label
+          ><span data-copy="key">访问密钥</span
+          ><input
+            name="key"
+            type="password"
+            required
+            maxlength="100"
+            autocomplete="off"
+        /></label>
+        <button data-copy="continue">登录</button>
+        <p id="login-message" role="alert"></p>
+        <small data-copy="sessionHint"
+          >访问密钥仅用于本次登录。刷新或关闭页面后需重新登录。</small
+        >
+      </form>
+    </section>
+    <div id="shell" hidden>
+      <aside>
+        <div class="account">
+          <strong id="who"></strong><small id="role"></small>
+        </div>
+        <nav id="navigation"></nav>
+        <div class="aside-end">
+          <p id="session"></p>
+          <small id="version"></small>
+        </div>
+      </aside>
+      <main id="main" tabindex="-1">
+        <div class="heading">
+          <div>
+            <p class="kicker" id="eyebrow"></p>
+            <h1 id="title"></h1>
+          </div>
+          <div class="tools" id="actions"></div>
+        </div>
+        <div id="notice" role="status" hidden></div>
+        <div id="content"></div>
+        <footer>
+          <span data-copy="boundary"
+            >项目记录与审计保存在本机。执行时，提示词和相关文件内容可能发送给
+            OpenAI。</span
+          ><span id="updated"></span>
+        </footer>
+      </main>
+    </div>
+    <dialog id="dialog" aria-labelledby="dialog-title">
+      <div class="dialog-heading">
+        <h2 id="dialog-title"></h2>
+        <button type="button" class="plain" id="close" data-copy="close">
+          关闭
+        </button>
+      </div>
+      <div id="detail"></div>
+      <p id="dialog-message" role="alert"></p>
+    </dialog>
+    <div id="toast" role="status" hidden></div>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

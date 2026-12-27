@@ -1,0 +1,11 @@
+Codex Work Platform · Managed
+Copyright (c) 2026 Codex Work Platform contributors
+Independent software by VELIR5. No OpenAI affiliation or endorsement.
+
+The files in this managed distribution are distributed under the enclosed
+MIT license. This distribution excludes the personal compatibility runtime,
+the MCP plugin and the development toolchain. Node.js, Git, a browser and
+Codex CLI are separately installed prerequisites with their own terms.
+OpenAI account access and usage are not included in this distribution.
+The CycloneDX inventory describes the application files in this archive,
+excluding generated inventory and checksum metadata.

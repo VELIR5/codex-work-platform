@@ -1,6 +1,15 @@
 # Codex Work Platform 发布交接
 
-## v1.1.2
+## v1.2.0
+
+企业单机交接请使用独立的 `managed.zip` 和[受管版部署指南](docs/managed.zh-CN.md)。
+该版本使用新目录和独立数据库，保留原版安装路径与历史数据。
+阅读[验收清单](docs/acceptance.md)后，在客户批准的工作区完成真实账号验收。
+参见[调研与产品取舍](docs/benchmarks.zh-CN.md)和[试点交付范围](docs/pilot.zh-CN.md)。
+普通用户继续使用[个人版升级指南](docs/user-guide.md)。
+各版本哈希均以对应发布页的实际文件为准。
+
+## v1.1.2 历史记录
 
 查看 [发布页](https://github.com/VELIR5/codex-work-platform/releases/tag/v1.1.2)、
 [安装与升级指南](docs/user-guide.md)和[变更记录](CHANGELOG.md)。

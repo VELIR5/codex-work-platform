@@ -1,4 +1,8 @@
 output/
+*.key
+*.ndjson
+managed.lock*
+managed-policy.json
 .local/
 coverage/
 .playwright-cli/

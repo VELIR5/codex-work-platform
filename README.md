@@ -6,6 +6,15 @@
 
 [简体中文](README.zh-CN.md) · [Latest Release](https://github.com/VELIR5/codex-work-platform/releases/latest) · [User guide](docs/user-guide.md)
 
+Codex Work Platform is an independent third-party application by VELIR5.
+It is not affiliated with or endorsed by OpenAI.
+
+**Sharing one controlled computer?** Choose the separate `managed.zip` for
+operator, reviewer and auditor handoffs. See the [managed setup guide](https://github.com/VELIR5/codex-work-platform/blob/main/docs/managed.md).
+[Evaluate a pilot](https://github.com/VELIR5/codex-work-platform/blob/main/docs/acceptance.md)
+or [ask a public question](https://github.com/VELIR5/codex-work-platform/issues/new?template=pilot.md).
+The steps below install the personal workbench.
+
 Codex Work Platform is a local-first desktop workbench for planning and running
 Codex workflows. It provides projects, workflows, approvals, live progress,
 conversation history, artifacts, backups, and recoverable installation.
@@ -41,9 +50,9 @@ Download the macOS archive from the [latest release](https://github.com/VELIR5/c
 In Terminal, open the download folder and run the following commands.
 
 ```bash
-mkdir -p codex-work-platform-v1.1.2 &&
-  tar -xzf codex-work-platform-v1.1.2-macos-arm64.tar.gz -C codex-work-platform-v1.1.2 &&
-  cd codex-work-platform-v1.1.2 &&
+mkdir -p codex-work-platform-v1.2.0 &&
+  tar -xzf codex-work-platform-v1.2.0-macos-arm64.tar.gz -C codex-work-platform-v1.2.0 &&
+  cd codex-work-platform-v1.2.0 &&
   chmod +x ./install-macos.command &&
   CWP_START=1 ./install-macos.command
 ```

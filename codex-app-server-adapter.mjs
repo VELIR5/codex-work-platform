@@ -1,3 +1,4 @@
+import { sanitizeSummary } from "./codex-adapter.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -168,6 +169,7 @@ export class CodexAppServerAdapter {
     this.client = null;
     this.tasks = new Map();
     this.threadTasks = new Map();
+    this.closingClients = new Set();
     this.lastProbe = null;
     this.lastProbeCheckedAtMs = 0;
   }
@@ -182,10 +184,17 @@ export class CodexAppServerAdapter {
     if (!this.client || this.#hasActiveTasks()) return;
     const client = this.client;
     this.client = null;
-    await client.close().catch(() => null);
+    const closing = client.close().catch(() => null);
+    this.closingClients.add(closing);
+    try {
+      await closing;
+    } finally {
+      this.closingClients.delete(closing);
+    }
   }
 
   async #ensureClient() {
+    if (this.starting) return this.starting;
     if (this.client) return this.client;
     this.client = new CodexAppServerClient({
       command: this.command,
@@ -196,11 +205,14 @@ export class CodexAppServerAdapter {
       onServerRequest: async (message) => this.#approval(message),
     });
     try {
-      await this.client.start();
+      this.starting = this.client.start();
+      await this.starting;
     } catch (error) {
       await this.client.close().catch(() => null);
       this.client = null;
       throw error;
+    } finally {
+      this.starting = null;
     }
     return this.client;
   }
@@ -257,6 +269,10 @@ export class CodexAppServerAdapter {
       return;
     }
     if (method === "item/agentMessage/delta") {
+      task.finalSummary = safeText(
+        (task.finalSummary || "") + (params.delta ?? params.text ?? ""),
+        1600,
+      );
       task.progress = Math.max(task.progress, 80);
       task.callbacks?.onEvent?.({
         type: "agent_message.delta",
@@ -268,6 +284,21 @@ export class CodexAppServerAdapter {
     }
     if (method === "item/started" || method === "item/completed") {
       const item = params.item ?? {};
+      if (
+        method === "item/completed" &&
+        item.type === "agentMessage" &&
+        item.text
+      )
+        task.finalSummary = safeText(item.text);
+      if (
+        method === "item/completed" &&
+        item.type === "fileChange" &&
+        item.status === "completed" &&
+        Array.isArray(item.changes)
+      )
+        for (const change of item.changes)
+          if (typeof change.path === "string")
+            task.artifactPaths?.add(change.path);
       task.progress = Math.max(
         task.progress,
         method === "item/completed" ? 70 : 35,
@@ -387,6 +418,8 @@ export class CodexAppServerAdapter {
       network: input.network === true,
       threadId: input.threadId ?? null,
       turnId: null,
+      artifactPaths: new Set(),
+      finalSummary: "",
       progress: 0,
       phase: "queued",
       lastError: null,
@@ -463,14 +496,14 @@ export class CodexAppServerAdapter {
     if (callbacks) task.callbacks = callbacks;
     task.prompt =
       "Continue the task from the current thread state and report the next concrete action.";
-    return this.startTask(task);
+    return this.startTask(task, task.callbacks ?? {});
   }
   async terminateTask(taskRef) {
     const task = this.tasks.get(
       typeof taskRef === "string" ? taskRef : taskRef.id,
     );
     if (!task) throw Error("ADAPTER_TASK_NOT_FOUND");
-    if (task.threadId && task.turnId)
+    if (this.client && task.threadId && task.turnId)
       await this.client
         .interruptTurn(task.threadId, task.turnId)
         .catch(() => null);
@@ -492,8 +525,10 @@ export class CodexAppServerAdapter {
     );
     if (!task) throw Error("ADAPTER_TASK_NOT_FOUND");
     const records = [];
-    for (const name of ["index.html", "style.css", "game.js", "README.md"]) {
-      const file = path.join(task.cwd, name);
+    for (const name of task.artifactPaths ?? []) {
+      const file = path.resolve(task.cwd, name);
+      if (!within(resolveExistingPath(file), resolveExistingPath(task.cwd)))
+        continue;
       if (
         fs.existsSync(file) &&
         !fs.lstatSync(file).isSymbolicLink() &&
@@ -501,7 +536,7 @@ export class CodexAppServerAdapter {
       ) {
         const bytes = fs.readFileSync(file);
         records.push({
-          name,
+          name: path.relative(task.cwd, file),
           path: file,
           kind: "file",
           size: bytes.length,
@@ -510,70 +545,85 @@ export class CodexAppServerAdapter {
         });
       }
     }
+    const summary = sanitizeSummary(
+      task.finalSummary || "Codex app-server completed without a file report.",
+    );
     return records.length
       ? records
       : [
           {
             name: "codex-app-server-summary.txt",
             kind: "result-summary",
-            size: 0,
-            sha256: crypto.createHash("sha256").update("").digest("hex"),
+            size: Buffer.byteLength(summary),
+            sha256: crypto.createHash("sha256").update(summary).digest("hex"),
             verified: true,
-            summary: "Codex app-server completed.",
+            summary,
           },
         ];
   }
   async readThread(threadId, includeTurns = true) {
     const client = await this.#ensureClient();
-    const result = await client.readThread(threadId, includeTurns);
-    await this.#closeIfIdle();
-    return result;
+    try {
+      return await client.readThread(threadId, includeTurns);
+    } finally {
+      await this.#closeIfIdle();
+    }
   }
   async sendFollowup(threadId, prompt, options = {}) {
-    const client = await this.#ensureClient();
     const followupCwd = resolveExistingPath(
       options.cwd ?? this.allowedRoots[0],
     );
     if (!this.allowedRoots.some((root) => within(followupCwd, root)))
       throw Error("CODEX_WORKSPACE_OUTSIDE_ALLOWED_ROOT");
-    let task = this.threadTasks.get(threadId);
-    if (!task) {
-      task = {
-        id: `conversation:${threadId}`,
-        adapter: this.name,
-        state: "RUNNING",
-        createdAt: now(),
-        updatedAt: now(),
-        startedAt: null,
-        cwd: followupCwd,
-        prompt: String(prompt ?? ""),
-        model: options.model ?? "auto",
-        reasoningEffort: options.reasoningEffort ?? "auto",
-        sandbox: options.sandbox ?? "read-only",
-        approvalPolicy: normalizeApprovalPolicy(options.approvalPolicy),
-        threadId,
-        turnId: null,
-        progress: 0,
-        phase: "working",
-        callbacks: null,
-      };
-      this.tasks.set(task.id, task);
-      this.threadTasks.set(threadId, task);
-    } else {
-      task.state = "RUNNING";
-      task.prompt = String(prompt ?? "");
-      task.updatedAt = now();
-    }
-    const turn = await client.startTurn(threadId, prompt, {
-      ...options,
+    const client = await this.#ensureClient();
+    if (["CREATED", "RUNNING"].includes(this.threadTasks.get(threadId)?.state))
+      throw Error("CONVERSATION_ALREADY_RUNNING");
+    const task = {
+      id: `conversation:${threadId}`,
+      adapter: this.name,
+      state: "RUNNING",
+      createdAt: now(),
+      updatedAt: now(),
+      startedAt: null,
       cwd: followupCwd,
+      prompt: String(prompt ?? ""),
+      model: options.model ?? "auto",
+      reasoningEffort: options.reasoningEffort ?? "auto",
+      sandbox: options.sandbox ?? "read-only",
       approvalPolicy: normalizeApprovalPolicy(options.approvalPolicy),
-      sandboxPolicy: options.sandboxPolicy ?? {
-        type: sandboxPolicyType(options.sandbox ?? task.sandbox ?? "read-only"),
-      },
-    });
-    task.turnId = turn.turn?.id ?? turn.id ?? task.turnId;
-    return turn;
+      threadId,
+      turnId: null,
+      progress: 0,
+      phase: "working",
+      callbacks: null,
+    };
+    this.tasks.set(task.id, task);
+    this.threadTasks.set(threadId, task);
+    try {
+      await client.resumeThread(threadId, {
+        cwd: followupCwd,
+        model: task.model,
+        sandbox: task.sandbox,
+        approvalPolicy: task.approvalPolicy,
+      });
+      const turn = await client.startTurn(threadId, prompt, {
+        ...options,
+        cwd: followupCwd,
+        approvalPolicy: normalizeApprovalPolicy(options.approvalPolicy),
+        sandboxPolicy: options.sandboxPolicy ?? {
+          type: sandboxPolicyType(
+            options.sandbox ?? task.sandbox ?? "read-only",
+          ),
+        },
+      });
+      task.turnId = turn.turn?.id ?? turn.id ?? task.turnId;
+      return turn;
+    } catch (error) {
+      this.threadTasks.delete(threadId);
+      this.tasks.delete(task.id);
+      await this.#closeIfIdle();
+      throw error;
+    }
   }
   async listModels(options = {}) {
     const client = await this.#ensureClient();
@@ -583,6 +633,7 @@ export class CodexAppServerAdapter {
   }
   async close() {
     if (this.client) await this.client.close();
+    await Promise.all(this.closingClients);
     this.client = null;
     this.tasks.clear();
     this.threadTasks.clear();

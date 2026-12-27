@@ -6,6 +6,11 @@ export function statusForError(code) {
   if (code === "REQUEST_TOKEN_REQUIRED" || code === "ORIGIN_NOT_ALLOWED")
     return 403;
   if (code === "EVENT_STREAM_LIMIT_REACHED") return 429;
+  if (
+    code === "PROJECT_HAS_ACTIVE_RUNS" ||
+    code === "WORKFLOW_HAS_ACTIVE_EXECUTION"
+  )
+    return 409;
   if (code === "REQUEST_BODY_TOO_LARGE") return 413;
   if (code === "REQUEST_URL_TOO_LONG") return 414;
   if (code === "REQUEST_CONCURRENCY_LIMIT") return 429;

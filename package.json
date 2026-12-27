@@ -1,6 +1,6 @@
 {
   "name": "codex-work-platform",
-  "version": "1.1.2",
+  "version": "1.2.0",
   "description": "A local-first Codex workflow workbench with approvals, durable state, and recoverable execution.",
   "license": "MIT",
   "author": {
@@ -16,6 +16,7 @@
     "desktop"
   ],
   "files": [
+    "managed/",
     "bin/",
     "docs/",
     "installer/",
@@ -49,13 +50,15 @@
     "test:coverage": "node --experimental-sqlite --experimental-test-coverage --test --test-concurrency=1 --test-coverage-include=p10-state.mjs --test-coverage-include=validation.mjs --test-coverage-include=workflow-core.mjs --test-coverage-lines=90 --test-coverage-branches=80 tests/*.test.mjs",
     "test:coverage:all": "node --experimental-sqlite --experimental-test-coverage --test --test-concurrency=1 tests/*.test.mjs",
     "test:installer": "node --experimental-sqlite --test tests/platform-manager.test.mjs",
-    "test:e2e": "node --experimental-sqlite scripts/e2e-smoke.mjs",
+    "test:e2e": "node --experimental-sqlite scripts/e2e-smoke.mjs && node --experimental-sqlite scripts/managed-smoke.mjs",
+    "test:managed": "node --experimental-sqlite --test --test-concurrency=1 tests/managed*.test.mjs",
+    "build:managed": "node bin/build-managed.mjs",
     "public-audit": "node scripts/public-audit.mjs",
     "public-audit:release": "node scripts/public-audit.mjs --release",
     "build": "node --experimental-sqlite bin/build-p10-release.mjs",
     "build:clean": "node --experimental-sqlite bin/build-p10-release.mjs --previous-limit 0",
     "verify-release": "node --experimental-sqlite scripts/verify-release.mjs",
-    "release:check": "npm run check && npm run format:check && npm audit --audit-level=high && npm test && npm run test:coverage && npm run test:e2e && npm run public-audit:release && npm run build:clean && npm run verify-release"
+    "release:check": "npm run check && npm run format:check && npm audit --audit-level=high && npm test && npm run test:coverage && npm run test:e2e && npm run public-audit:release && npm run build && npm run verify-release && npm run build:managed"
   },
   "engines": {
     "node": ">=22.5.0"

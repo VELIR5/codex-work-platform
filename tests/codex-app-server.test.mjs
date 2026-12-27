@@ -93,6 +93,11 @@ test("App Server adapter starts, streams notifications, reads history, and conti
   for (let index = 0; index < 50 && !exited; index += 1)
     await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(exited?.state, "COMPLETED");
+  await writeFile(path.join(root, "README.md"), "preexisting");
+  const evidence = await adapter.collectArtifacts(task.id);
+  assert.equal(evidence.length, 1);
+  assert.equal(evidence[0].kind, "result-summary");
+  assert.equal(evidence[0].summary, "fake response");
   assert.ok(events.some((event) => event.type === "turn.completed"));
   const history = await adapter.readThread("019fake-thread", true);
   assert.equal(history.thread.id, "019fake-thread");
@@ -101,5 +106,10 @@ test("App Server adapter starts, streams notifications, reads history, and conti
     sandbox: "read-only",
   });
   assert.ok(followup.turn.id);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(
+    events.filter((event) => event.type === "turn.completed").length,
+    1,
+  );
   await adapter.close();
 });

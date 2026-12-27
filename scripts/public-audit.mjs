@@ -75,7 +75,13 @@ function walk(directory) {
       findings.push({ type: "symlink-forbidden", path: relative });
       continue;
     }
-    if (suspiciousNames.test(relative) && relative !== ".env.example")
+    if (
+      (suspiciousNames.test(relative) ||
+        /(?:\.(?:key|ndjson)|managed\.lock.*|managed-policy\.json)$/i.test(
+          relative,
+        )) &&
+      relative !== ".env.example"
+    )
       findings.push({ type: "suspicious-file", path: relative });
     if (entry.isDirectory()) walk(absolute);
     else if (entry.isFile() && relative !== "scripts/public-audit.mjs") {

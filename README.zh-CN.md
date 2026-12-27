@@ -2,6 +2,10 @@
 
 [English](README.md) · [下载最新版](https://github.com/VELIR5/codex-work-platform/releases/latest) · [完整用户指南](docs/user-guide.md)
 
+Codex 工作台由 VELIR5 独立开发，与 OpenAI 无隶属关系，未获其官方背书。
+
+**企业共用一台受控电脑时**，请下载以 `managed.zip` 结尾的独立包，按[受管版部署指南](https://github.com/VELIR5/codex-work-platform/blob/main/docs/managed.zh-CN.md)配置操作员、审批人和审计员。[查看试点交付与验收范围](https://github.com/VELIR5/codex-work-platform/blob/main/docs/pilot.zh-CN.md)。下文介绍个人版。
+
 Codex 工作台是一套本机优先的 Codex 工作流工具，支持项目、工作流、审批、
 实时进度、会话历史、产物、备份和可恢复安装。
 
@@ -42,9 +46,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install-windows.ps1 -Start
 从[最新版本](https://github.com/VELIR5/codex-work-platform/releases/latest)下载 macOS 压缩包并[核对校验值](docs/user-guide.md#verify-the-download)。在终端进入下载目录后运行以下命令。
 
 ```bash
-mkdir -p codex-work-platform-v1.1.2 &&
-  tar -xzf codex-work-platform-v1.1.2-macos-arm64.tar.gz -C codex-work-platform-v1.1.2 &&
-  cd codex-work-platform-v1.1.2 &&
+mkdir -p codex-work-platform-v1.2.0 &&
+  tar -xzf codex-work-platform-v1.2.0-macos-arm64.tar.gz -C codex-work-platform-v1.2.0 &&
+  cd codex-work-platform-v1.2.0 &&
   chmod +x ./install-macos.command &&
   CWP_START=1 ./install-macos.command
 ```

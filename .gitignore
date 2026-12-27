@@ -25,6 +25,10 @@ installation.json
 mcp-config.json
 
 # Credentials and environment files
+*.key
+*.ndjson
+managed.lock*
+managed-policy.json
 .env
 .env.*
 !.env.example
