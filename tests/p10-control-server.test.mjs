@@ -218,6 +218,9 @@ test("idempotency keys prevent duplicate run creation", async (t) => {
   assert.equal(state.runs.length, 1);
   assert.equal(state.approvals.length, 1);
   assert.equal(state.runs[0].state, "WAITING_USER");
+  assert.equal(state.idempotency, undefined);
+  const unrelated = await fetch(url + "/api/p10/conversations/unrelated");
+  assert.equal(unrelated.status, 410);
 });
 
 test("automatic approval policy approves high-risk actions and preserves audit records", async (t) => {
@@ -1206,9 +1209,11 @@ test("control server rejects unknown and duplicate startup arguments", async () 
 });
 
 test("invalid compatibility responses do not leave project directories", async (t) => {
+  let deletes = 0;
   const dir = await mkdtemp(path.join(tmpdir(), "cwp-p10-invalid-compat-"));
   const workspace = path.join(dir, "workspace");
   const compat = http.createServer((req, res) => {
+    if (req.method === "DELETE") deletes++;
     if (req.url === "/healthz") {
       res.setHeader("content-type", "application/json");
       return res.end('{"ok":true}');
@@ -1253,6 +1258,21 @@ test("invalid compatibility responses do not leave project directories", async (
   assert.equal(response.status, 502);
   assert.equal((await response.json()).code, "COMPAT_RESPONSE_INVALID");
   await assert.rejects(access(path.join(workspace, "Broken project")));
+  const run = await fetch(url + "/api/p10/runs", {
+    method: "POST",
+    body: JSON.stringify({
+      title: "Open request",
+      projectId: "demo",
+      action: "FILE_WRITE",
+    }),
+  });
+  assert.equal(run.status, 201);
+  const blocked = await fetch(url + "/api/projects/demo", {
+    method: "DELETE",
+    body: "{}",
+  });
+  assert.equal(blocked.status, 409);
+  assert.equal(deletes, 0);
 });
 
 test("readiness separates a live control process from an unavailable compat service", async (t) => {

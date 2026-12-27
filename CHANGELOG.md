@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-27
+
+- Add a separate managed ZIP for one controlled workstation. Local identities
+  separate proposal, approval, execution, result review and audit export.
+- Bind managed runs to the configured ChatGPT workspace, policy and file
+  snapshot. Run on a temporary copy and export approved text patches.
+- Include offline key administration, task content retention, backup and
+  recovery, audit verification, a CycloneDX inventory and bilingual guides.
+- Verify release provenance and keep dependency notices and download examples
+  aligned with the lockfile and version.
+- Require the correct login before running a personal CLI verification task.
+- Preserve the selected workflow, pass model settings to adapters, restrict
+  follow-ups to completed workbench sessions in read-only mode, and check
+  active runs before project deletion. Use reported file changes for evidence.
+
 ## [1.1.2] - 2026-12-25
 
 - Keep loaded activity searchable and ordered during live updates. Resume
@@ -55,7 +70,8 @@
   verification.
 - English-first interface with a switchable Chinese locale.
 
-[Unreleased]: https://github.com/VELIR5/codex-work-platform/compare/v1.1.2...HEAD
+[Unreleased]: https://github.com/VELIR5/codex-work-platform/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/VELIR5/codex-work-platform/compare/v1.1.2...v1.2.0
 [1.1.2]: https://github.com/VELIR5/codex-work-platform/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/VELIR5/codex-work-platform/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/VELIR5/codex-work-platform/compare/v1.0.1...v1.1.0

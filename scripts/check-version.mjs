@@ -30,8 +30,47 @@ const compatManifest = readJson(
   "release/compat-runtime/plugins/codex-work-platform/runtime/build-manifest.json",
 );
 const changelog = fs.readFileSync(path.join(root, "CHANGELOG.md"), "utf8");
+const notices = fs
+  .readFileSync(path.join(root, "THIRD_PARTY_NOTICES.md"), "utf8")
+  .split(/\r?\n/)
+  .filter((line) => line.startsWith("| `"))
+  .map((line) =>
+    line
+      .split("|")
+      .slice(1, 4)
+      .map((v) => v.trim().replaceAll("`", "")),
+  );
+const dependencies = Object.entries(packageLock.packages).filter(([name]) =>
+  name.startsWith("node_modules/"),
+);
 
 const checks = {
+  notices:
+    notices.length === dependencies.length &&
+    dependencies.every(([name, record]) =>
+      notices.some(
+        ([lib, version, license]) =>
+          lib === name.split("node_modules/").at(-1) &&
+          version === record.version &&
+          license === record.license,
+      ),
+    ),
+  downloadExamples: [
+    "README.md",
+    "README.zh-CN.md",
+    "docs/user-guide.md",
+    "docs/managed.md",
+    "docs/managed.zh-CN.md",
+  ].every((file) => {
+    const content = fs.readFileSync(path.join(root, file), "utf8");
+    const versions = [
+      ...content.matchAll(/codex-work-platform-v(\d+\.\d+\.\d+)/g),
+    ];
+    return (
+      versions.length > 0 &&
+      versions.every((match) => match[1] === PRODUCT_VERSION)
+    );
+  }),
   packageName: packageJson.name === PRODUCT_ID,
   packageVersion: packageJson.version === PRODUCT_VERSION,
   lockVersion:

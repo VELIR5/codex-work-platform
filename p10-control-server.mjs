@@ -321,7 +321,8 @@ function deleteWorkflow(workflowId, idempotencyKey) {
     deletedAt,
   };
 }
-function deleteProjectState(projectId, idempotencyKey) {
+const deletingProjects = new Set();
+function assertProjectIdle(projectId) {
   const workflowIds = new Set(
     state.workflows
       .filter((item) => item.projectId === projectId)
@@ -343,6 +344,10 @@ function deleteProjectState(projectId, idempotencyKey) {
     )
   )
     throw Error("PROJECT_HAS_ACTIVE_RUNS");
+  return { workflowIds, runs };
+}
+function deleteProjectState(projectId, idempotencyKey) {
+  const { workflowIds, runs } = assertProjectIdle(projectId);
   const runIds = new Set(runs.map((run) => run.id));
   state.approvals = state.approvals.filter(
     (item) => !runIds.has(item.runId) && item.projectId !== projectId,
@@ -452,7 +457,9 @@ function syncWorkflowExecution(executionId) {
       run.state,
     ),
   );
-  const manualRun = runs.find((run) => run.state === "MANUAL_INTERVENTION");
+  const manualRun = runs.find(
+    (run) => run.state === "MANUAL_INTERVENTION" && !run.supersededBy,
+  );
   const failedRun = runs.find(
     (run) => run.state === "FAILED" && !run.supersededBy,
   );
@@ -658,8 +665,9 @@ function webStateSnapshot(options = {}) {
       latestSequence: Number(allEvents.at(-1)?.sequence ?? 0),
     };
   }
+  const { idempotency, ...visibleState } = state;
   const snapshot = cleanSnapshot({
-    ...state,
+    ...visibleState,
     events: eventPage.events,
     runs: state.runs.slice(-runLimit),
     approvals: state.approvals.slice(-approvalLimit),
@@ -888,12 +896,31 @@ async function handleAdapterExit(runId, result) {
     );
   }
 }
+const dispatchingRuns = new Set();
 async function dispatchRun(runId) {
+  if (dispatchingRuns.has(runId)) throw Error("RUN_ALREADY_RUNNING");
+  dispatchingRuns.add(runId);
+  try {
+    return await dispatchOnce(runId);
+  } finally {
+    dispatchingRuns.delete(runId);
+  }
+}
+function taskOptions(run) {
+  return {
+    model: run.model,
+    reasoningEffort: run.reasoningEffort,
+    delegation: run.delegation,
+    maxSubagents: run.maxSubagents,
+    subagentModel: run.subagentModel,
+    subagentReasoningEffort: run.subagentReasoningEffort,
+  };
+}
+async function dispatchOnce(runId) {
   const run = findRun(runId);
   if (!run) throw Error("RUN_NOT_FOUND");
   if (run.state === "WAITING_USER") throw Error("RUN_APPROVAL_REQUIRED");
-  if (!["QUEUED", "PAUSED"].includes(run.state))
-    throw Error("RUN_NOT_DISPATCHABLE");
+  if (run.state !== "QUEUED") throw Error("RUN_NOT_DISPATCHABLE");
   const adapter = adapterFor(run);
   if (run.adapter === "local-codex-cli") {
     const probe = await adapter.probe({ refresh: true, verifyExecution: true });
@@ -926,6 +953,7 @@ async function dispatchRun(runId) {
   }
   try {
     const task = adapter.createTask({
+      ...taskOptions(run),
       title: run.title,
       prompt: run.prompt,
       cwd: run.cwd,
@@ -974,7 +1002,9 @@ async function dispatchRun(runId) {
     return run;
   }
 }
-async function createRun(input, idempotencyKey = null) {
+async function createRun(input, idempotencyKey = null, inheritedThread = null) {
+  if (deletingProjects.has(input.projectId))
+    throw Error("PROJECT_DELETE_CONFLICT");
   const validated = validateRunInput(input);
   const action = validated.action;
   const adapter = validated.adapter;
@@ -1019,7 +1049,7 @@ async function createRun(input, idempotencyKey = null) {
       : "read-only",
     approvalPolicy: "never",
     adapterTaskId: null,
-    adapterThreadId: input.adapterThreadId ?? null,
+    adapterThreadId: inheritedThread,
     adapterStatus: null,
     dispatchState: "NOT_DISPATCHED",
     heartbeatAt: null,
@@ -1071,7 +1101,10 @@ async function createRun(input, idempotencyKey = null) {
 async function retryRun(runId, idempotencyKey = null) {
   const original = findRun(runId);
   if (!original) throw Error("RUN_NOT_FOUND");
-  if (!["FAILED", "MANUAL_INTERVENTION"].includes(original.state))
+  if (
+    original.supersededBy ||
+    !["FAILED", "MANUAL_INTERVENTION"].includes(original.state)
+  )
     throw Error("RUN_NOT_RETRYABLE");
   const maxAttempts = Math.max(
     1,
@@ -1181,9 +1214,19 @@ async function scheduleWorkflowExecution(executionId) {
         workflowId: execution.workflowId,
         workflowNodeId: node.id,
         workflowExecutionId: execution.id,
-        adapterThreadId: execution.adapterThreadId ?? null,
       },
       `workflow-execution:${execution.id}:node:${node.id}`,
+      node.adapter === "local-codex-app-server" &&
+        readyNodes.length === 1 &&
+        nodes.every(
+          (candidate) =>
+            edges.filter((edge) => edge.fromNodeId === candidate.id).length <=
+              1 &&
+            edges.filter((edge) => edge.toNodeId === candidate.id).length <= 1,
+        ) &&
+        edges.length === nodes.length - 1
+        ? (execution.adapterThreadId ?? null)
+        : null,
     );
     createdRuns.push(run);
   }
@@ -1225,6 +1268,8 @@ async function createWorkflowExecution(
     return { execution: existing, runs: runsForWorkflowExecution(existing.id) };
   }
   const graph = getWorkflowGraph(state, workflowId);
+  if (deletingProjects.has(graph.workflow.projectId))
+    throw Error("PROJECT_DELETE_CONFLICT");
   if (!graph.nodes.length) throw Error("WORKFLOW_HAS_NO_RUNNABLE_NODE");
   if (input.workflowNodeId) {
     const node = chooseWorkflowNode(state, workflowId, input.workflowNodeId);
@@ -1380,6 +1425,7 @@ async function resumeRun(run) {
     adapter.readStatus(taskId);
   } catch {
     const task = adapter.createTask({
+      ...taskOptions(run),
       title: run.title,
       prompt: run.prompt,
       cwd: run.cwd,
@@ -1453,7 +1499,6 @@ async function enforceRunLimits() {
       )
         continue;
     }
-    if (run.phase === "finalizing") continue;
     if (
       Number.isFinite(lastProgressAt) &&
       timestamp - lastProgressAt >= run.noProgressTimeoutMs
@@ -1751,7 +1796,7 @@ async function createProjectThroughCompat(req, res) {
     });
   } catch (error) {
     try {
-      fs.rmSync(projectDirectory, { recursive: true, force: true });
+      fs.rmdirSync(projectDirectory);
     } catch {}
     throw error;
   }
@@ -1762,7 +1807,7 @@ async function createProjectThroughCompat(req, res) {
   }
   if (!ok) {
     try {
-      fs.rmSync(projectDirectory, { recursive: true, force: true });
+      fs.rmdirSync(projectDirectory);
     } catch {}
   }
   return json(res, status, payload);
@@ -1791,6 +1836,12 @@ const server = http.createServer(async (req, res) => {
     if (String(req.url || "").length > 8192)
       return json(res, 414, { ok: false, code: "REQUEST_URL_TOO_LONG" });
     const u = new URL(req.url, `http://${host}`);
+    if (
+      ![host, "localhost", "[::1]"].some(
+        (name) => req.headers.host === name + ":" + port,
+      )
+    )
+      return json(res, 403, { ok: false, code: "ORIGIN_NOT_ALLOWED" });
     const mutating = !["GET", "HEAD", "OPTIONS"].includes(req.method);
     const origin = String(req.headers.origin ?? "");
     if (!originAllowed(origin, { host, port }))
@@ -1907,30 +1958,39 @@ const server = http.createServer(async (req, res) => {
     const projectDeleteMatch = u.pathname.match(/^\/api\/projects\/([^/]+)$/);
     if (projectDeleteMatch && req.method === "DELETE") {
       return await idempotent(req, res, 200, async (key) => {
-        const upstream = await compatClient.requestJson(
-          `/api/projects/${encodeURIComponent(projectDeleteMatch[1])}`,
-          {
-            method: "DELETE",
-            headers: {
-              accept: "application/json",
-              "content-type": "application/json",
-              "idempotency-key": key,
+        const projectId = decodeURIComponent(projectDeleteMatch[1]);
+        if (deletingProjects.has(projectId))
+          throw Error("PROJECT_DELETE_CONFLICT");
+        assertProjectIdle(projectId);
+        deletingProjects.add(projectId);
+        try {
+          const upstream = await compatClient.requestJson(
+            `/api/projects/${encodeURIComponent(projectId)}`,
+            {
+              method: "DELETE",
+              headers: {
+                accept: "application/json",
+                "content-type": "application/json",
+                "idempotency-key": key,
+              },
+              body: JSON.stringify(await body(req)),
             },
-            body: JSON.stringify(await body(req)),
-          },
-        );
-        const { ok, status, payload } = upstream;
-        if (!ok) {
-          const error = new Error(payload.code || "PROJECT_DELETE_FAILED");
-          error.statusCode = status;
-          throw error;
+          );
+          const { ok, status, payload } = upstream;
+          if (!ok) {
+            const error = new Error(payload.code || "PROJECT_DELETE_FAILED");
+            error.statusCode = status;
+            throw error;
+          }
+          const cleanup = deleteProjectState(projectId, key);
+          return {
+            ok: true,
+            deleted: payload.deleted ?? { projectId },
+            cleanup,
+          };
+        } finally {
+          deletingProjects.delete(projectId);
         }
-        const cleanup = deleteProjectState(projectDeleteMatch[1], key);
-        return {
-          ok: true,
-          deleted: payload.deleted ?? { projectId: projectDeleteMatch[1] },
-          cleanup,
-        };
       });
     }
     if (u.pathname === "/api/projects" && req.method === "POST")
@@ -2060,6 +2120,14 @@ const server = http.createServer(async (req, res) => {
       /^\/api\/p10\/conversations\/([^/]+)$/,
     );
     if (conversationMatch && req.method === "GET") {
+      if (
+        !state.runs.some(
+          (run) =>
+            run.adapter === "local-codex-app-server" &&
+            run.adapterThreadId === decodeURIComponent(conversationMatch[1]),
+        )
+      )
+        throw Error("CONVERSATION_NOT_FOUND");
       const thread = await adapters
         .get("local-codex-app-server")
         .readThread(decodeURIComponent(conversationMatch[1]), true);
@@ -2076,17 +2144,21 @@ const server = http.createServer(async (req, res) => {
         const input = await body(req);
         const prompt = validateConversationPrompt(input.prompt);
         const threadId = decodeURIComponent(conversationTurnMatch[1]);
-        const owner = state.runs.find(
-          (run) => run.adapterThreadId === threadId,
+        const owner = state.runs.findLast(
+          (run) =>
+            run.adapter === "local-codex-app-server" &&
+            run.adapterThreadId === threadId,
         );
+        if (!owner) throw Error("CONVERSATION_NOT_FOUND");
+        if (owner.state !== "COMPLETED") throw Error("RUN_NOT_TERMINAL");
         const result = await adapters
           .get("local-codex-app-server")
           .sendFollowup(threadId, prompt, {
             model: input.model ?? owner?.model,
             reasoningEffort: input.reasoningEffort ?? owner?.reasoningEffort,
             cwd: owner?.cwd,
-            sandbox: owner ? sandboxFor(owner) : "read-only",
-            network: owner?.action === "NETWORK",
+            sandbox: "read-only",
+            network: false,
           });
         return { ok: true, turn: cleanSnapshot(result.turn ?? result) };
       });
@@ -2096,11 +2168,10 @@ const server = http.createServer(async (req, res) => {
     }
     if (u.pathname === "/api/p10/workflows" && req.method === "POST") {
       return await idempotent(req, res, 201, async (key) => {
-        const workflow = createWorkflow(
-          state,
-          await body(req),
-          workflowContext(key),
-        );
+        const input = await body(req);
+        if (deletingProjects.has(input.projectId))
+          throw Error("PROJECT_DELETE_CONFLICT");
+        const workflow = createWorkflow(state, input, workflowContext(key));
         save();
         return { ok: true, workflow };
       });

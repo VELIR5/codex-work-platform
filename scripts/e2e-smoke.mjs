@@ -165,6 +165,22 @@ try {
   await page.getByText("Order changed; not saved", { exact: true }).waitFor();
   await page.getByRole("button", { name: "Save order", exact: true }).click();
   await page.getByText("Order saved", { exact: true }).waitFor();
+  await page.locator("#workflow-title").fill("Second workflow");
+  await page
+    .getByRole("button", { name: "Create workflow", exact: true })
+    .click();
+  await page.getByText("Second workflow", { exact: true }).last().waitFor();
+  await page
+    .locator("#node-workflow")
+    .selectOption({ label: "Second workflow" });
+  await page.locator("#node-title").fill("Independent step");
+  await page.locator("#node-prompt").fill("Review the project.");
+  await page.getByRole("button", { name: "Add node", exact: true }).click();
+  await page
+    .locator(".workflow-card")
+    .filter({ hasText: "Second workflow" })
+    .getByText(/Independent step/)
+    .waitFor({ timeout: 5000 });
   await page.getByRole("button", { name: "Approvals 0" }).click();
   await page.getByRole("heading", { name: "Approval center" }).waitFor();
   await page.getByRole("button", { name: "Projects" }).click();

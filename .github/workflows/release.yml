@@ -36,25 +36,44 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm audit --audit-level=high
-      - run: node scripts/check-version.mjs --tag "${{ github.ref_name }}"
+      - run: node scripts/check-version.mjs --tag "$GITHUB_REF_NAME"
+        shell: bash
       - run: npm run check
       - run: npm run format:check
       - run: npm test
       - run: npm run test:coverage
       - run: node scripts/public-audit.mjs --release
+      - run: npm run build:managed
+      - name: Package managed workstation and verify extracted payload
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          archive="codex-work-platform-${GITHUB_REF_NAME}-managed.zip"
+          (cd "output/codex-work-platform-managed-${GITHUB_REF_NAME#v}" && zip -q -r "../../$archive" .)
+          sha256sum "$archive" > "$archive.sha256"
+          unzip -q "$archive" -d "$RUNNER_TEMP/managed"
+          node "$RUNNER_TEMP/managed/managed/verify.mjs"
+          node --experimental-sqlite "$RUNNER_TEMP/managed/managed/cli.mjs" --help
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Linux'
+        with:
+          name: release-managed
+          if-no-files-found: error
+          retention-days: 3
+          path: codex-work-platform-${{ github.ref_name }}-managed.zip*
       - run: node --experimental-sqlite bin/build-p10-release.mjs --output output/.ci-release
       - run: node --experimental-sqlite bin/build-p10-release.mjs --verify --output output/.ci-release
       - name: Package release (portable tarball)
         shell: bash
         run: |
-          archive="codex-work-platform-${{ github.ref_name }}-${{ matrix.suffix }}.tar.gz"
+          archive="codex-work-platform-${GITHUB_REF_NAME}-${{ matrix.suffix }}.tar.gz"
           tar -czf "$archive" -C output/.ci-release .
           if command -v sha256sum >/dev/null 2>&1; then sha256sum "$archive" > "$archive.sha256"; else shasum -a 256 "$archive" > "$archive.sha256"; fi
       - name: Package release (Windows ZIP)
         if: matrix.suffix == 'windows-x64'
         shell: pwsh
         run: |
-          $archive = "codex-work-platform-${{ github.ref_name }}-${{ matrix.suffix }}.zip"
+          $archive = "codex-work-platform-$env:GITHUB_REF_NAME-${{ matrix.suffix }}.zip"
           $expanded = Join-Path $env:RUNNER_TEMP 'cwp-release-zip-expanded'
           Compress-Archive -Path 'output/.ci-release/*' -DestinationPath $archive -CompressionLevel Optimal
           Expand-Archive -LiteralPath $archive -DestinationPath $expanded
@@ -75,17 +94,43 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      attestations: write
+      id-token: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: release-assets
           pattern: release-*
           merge-multiple: true
+      - name: Check all five archives and sidecars
+        working-directory: release-assets
+        run: |
+          test "$(find . -type f | wc -l)" -eq 10
+          for suffix in linux-x64.tar.gz macos-arm64.tar.gz windows-x64.tar.gz windows-x64.zip managed.zip; do
+            file="codex-work-platform-$GITHUB_REF_NAME-$suffix"
+            test -s "$file"
+            sha256sum -c "$file.sha256"
+          done
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            release-assets/*.zip
+            release-assets/*.tar.gz
       - uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
           files: release-assets/*
           fail_on_unmatched_files: true
           generate_release_notes: true
+          body: |
+            **Managed workstation / 企业受管工作台**
+
+            For one controlled computer with separate operator, reviewer and auditor identities, choose the **managed.zip** asset. [部署指南](https://github.com/VELIR5/codex-work-platform/blob/${{ github.ref_name }}/docs/managed.zh-CN.md) · [Administrator guide](https://github.com/VELIR5/codex-work-platform/blob/${{ github.ref_name }}/docs/managed.md)
+
+            **Personal workbench / 个人版**
+
+            Existing desktop users should use the platform-specific archive and the [upgrade guide](https://github.com/VELIR5/codex-work-platform/blob/${{ github.ref_name }}/docs/user-guide.md#installed-lifecycle-commands). Keep the two data directories separate.
+
+            Independent software by VELIR5. Codex access is provided separately. Verify checksums before installation.
           name: Codex Work Platform ${{ github.ref_name }}
 
   browser:

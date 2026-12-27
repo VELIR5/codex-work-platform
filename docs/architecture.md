@@ -1,6 +1,10 @@
 # Architecture
 
-The workbench is intentionally local and single-user.
+The personal workbench is local and single-user. The separate
+[managed edition](https://github.com/VELIR5/codex-work-platform/blob/main/docs/managed.md)
+has a dedicated loopback server, independent SQLite database and local role
+handoffs. It has no dependency on the personal server, vendor bundle or MCP.
+The architecture below describes the personal edition.
 
 ```text
 browser -> p10 control service -> Codex CLI/App Server

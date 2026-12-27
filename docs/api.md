@@ -14,7 +14,7 @@ Core endpoints:
 - `GET /api/p10/runs?state=&limit=` — filtered run pages;
 - `GET /api/p10/events/stream` — SSE incremental events;
 - `GET /api/p10/conversations/:threadId` — bounded local thread history;
-- `POST /api/p10/conversations/:threadId/turns` — continue a permitted thread;
+- `POST /api/p10/conversations/:threadId/turns` — read-only follow-up for a completed workbench thread;
 - `POST /api/p10/workflows/:id/runs` — start a workflow execution;
 - `POST /api/p10/approvals/:id` — approve or reject a pending action.
 

@@ -470,7 +470,7 @@ function runCapture(command, args, options = {}) {
   });
 }
 
-async function locateCodex(command, spawnImpl) {
+export async function locateCodex(command, spawnImpl) {
   if (
     path.isAbsolute(command) ||
     command.includes("/") ||
@@ -812,12 +812,18 @@ export class LocalCodexCliAdapter {
       helpResult.code === 0 &&
       /--json/.test(helpResult.stdout) &&
       (!this.isolateUserConfig || isolationAvailable);
+    const loginStatus = `${loginResult.stdout}\n${loginResult.stderr}`;
+    const authenticated =
+      loginResult.code === 0 &&
+      (!this.requireChatGptAuth ||
+        /Logged in using ChatGPT/i.test(loginStatus));
+    if (!authenticated) this.lastExecutionVerification = null;
     let executionVerified = this.lastExecutionVerification?.verified ?? null;
     let executionProbeDetail = this.lastExecutionVerification?.detail ?? null;
     if (
       options.verifyExecution === true &&
       executionAvailable &&
-      loginResult.code === 0
+      authenticated
     ) {
       const isolationArgs = this.isolateUserConfig
         ? ["--ignore-user-config", "--ignore-rules"]
@@ -883,11 +889,6 @@ export class LocalCodexCliAdapter {
         checkedAt: now(),
       };
     }
-    const loginStatus = `${loginResult.stdout}\n${loginResult.stderr}`;
-    const authenticated =
-      loginResult.code === 0 &&
-      (!this.requireChatGptAuth ||
-        /Logged in using ChatGPT/i.test(loginStatus));
     const result = {
       adapter: this.name,
       available: executionAvailable,

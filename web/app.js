@@ -2,6 +2,7 @@ const storedLocale = localStorage.getItem("cwp-locale");
 const locale = storedLocale === "zh-CN" ? "zh-CN" : "en";
 const translations = {
   en: {
+    independent: "Independent third-party software by VELIR5",
     localWorkbench: "LOCAL WORKBENCH",
     skipMain: "Skip to main content",
     mainNavigation: "Main navigation",
@@ -140,7 +141,7 @@ const translations = {
     subagentModel: "Subagent model",
     subagentReasoning: "Subagent reasoning",
     tokenBudget: "Token budget",
-    costBudget: "Cost budget",
+    costBudget: "Cost target (record only)",
     workingDirectory: "Working directory",
     policyManual:
       "Approval policy: manual by default. Network search is enabled, but network actions still require approval.",
@@ -150,7 +151,7 @@ const translations = {
     gettingStarted: "GET STARTED",
     onboardingTitle: "Your first local workflow",
     onboardingIntro:
-      "Complete these steps once. The workbench keeps your data on this computer.",
+      "Work records stay local. Tasks send prompts and relevant context to the model service.",
     onboardingEnvironment: "Verify Codex",
     onboardingProject: "Create a project",
     onboardingWorkflow: "Build a workflow",
@@ -177,6 +178,7 @@ const translations = {
     localCli: "Local Codex CLI",
   },
   zh: {
+    independent: "VELIR5 独立开发的第三方应用",
     localWorkbench: "本地工作台",
     skipMain: "跳到主要内容",
     mainNavigation: "主导航",
@@ -270,7 +272,7 @@ const translations = {
     subagentModel: "子代理模型",
     subagentReasoning: "子代理思考程度",
     tokenBudget: "Token 预算",
-    costBudget: "成本预算",
+    costBudget: "成本目标（仅记录）",
     workingDirectory: "工作目录",
     policyManual:
       "审批策略：默认人工审批。网络搜索已开启，但网络动作仍需审批。",
@@ -323,7 +325,8 @@ const translations = {
     moveDown: "下移",
     gettingStarted: "开始使用",
     onboardingTitle: "创建你的第一个本机工作流",
-    onboardingIntro: "这些步骤只需完成一次；工作台数据保留在当前电脑中。",
+    onboardingIntro:
+      "工作台在本机记录任务。执行时会向模型服务发送提示词和相关上下文。",
     onboardingEnvironment: "验证 Codex",
     onboardingProject: "创建项目",
     onboardingWorkflow: "编排工作流",
@@ -572,6 +575,7 @@ function actionButtons(run) {
     );
   }
   if (
+    !run.supersededBy &&
     ["FAILED", "MANUAL_INTERVENTION"].includes(run.state) &&
     Number(run.attempt || 1) < Number(run.maxAttempts || 2)
   )
@@ -1144,8 +1148,17 @@ function renderConversations() {
     ? prior
     : runs[0].adapterThreadId;
   select.value = next;
-  $("conversation-prompt").disabled = false;
-  $("conversation-form").querySelector("button").disabled = false;
+  const owner = runs.findLast((run) => run.adapterThreadId === next);
+  const canContinue = owner?.state === "COMPLETED";
+  $("conversation-prompt").disabled = !canContinue;
+  $("conversation-form").querySelector("button").disabled = !canContinue;
+  $("conversation-prompt").placeholder = canContinue
+    ? locale === "zh-CN"
+      ? "只读追问。修改请新建任务。"
+      : "Read-only follow-up. Start a new task for edits."
+    : locale === "zh-CN"
+      ? "任务完成后可只读追问。"
+      : "Read-only follow-up is available after completion.";
   if (next !== selectedConversationId) {
     selectedConversationId = next;
     void loadConversation(next);
@@ -1260,9 +1273,11 @@ async function loadProjects() {
   try {
     projectData = await api("/api/status?limit=50");
     const select = $("workflow-project");
+    const runProject = $("run-project");
+    const previousWorkflow = select.value;
+    const previousRun = runProject.value;
     clear(select);
     select.add(new Option(t("unboundProject"), ""));
-    const runProject = $("run-project");
     clear(runProject);
     runProject.add(new Option(t("unboundProject"), ""));
     projectData.projects.forEach((project) =>
@@ -1272,10 +1287,17 @@ async function loadProjects() {
       runProject.add(new Option(project.title, project.id)),
     );
     const queryProject = new URLSearchParams(location.search).get("project");
-    if (queryProject) {
-      select.value = queryProject;
-      runProject.value = queryProject;
-    }
+    if (
+      projectData.projects.some(
+        (p) => p.id === (previousWorkflow || queryProject),
+      )
+    )
+      select.value = previousWorkflow || queryProject;
+    if (
+      projectData.projects.some((p) => p.id === (previousRun || queryProject))
+    )
+      runProject.value = previousRun || queryProject;
+    syncProjectDirectory();
     const list = clear($("project-list"));
     projectData.projects.forEach((project) => {
       const card = document.createElement("article");
@@ -1330,7 +1352,8 @@ async function loadSettings() {
   try {
     const data = await api("/api/p10/settings");
     $("workspace-root").value = data.projectRoot || "";
-    $("run-cwd").value = data.projectRoot || data.workspaceRoot || "";
+    $("run-cwd").defaultValue = data.projectRoot || data.workspaceRoot || "";
+    syncProjectDirectory();
   } catch (error) {
     showToast(error.message, "error");
   }
@@ -1545,7 +1568,22 @@ async function waitUntilReady() {
   }
   return false;
 }
+function syncProjectDirectory() {
+  const selected = $("run-project").value;
+  const input = $("run-cwd");
+  const project = projectData.projects.find((p) => p.id === selected);
+  input.readOnly = Boolean(selected);
+  if (selected || input.dataset.project || !input.value)
+    input.value =
+      project?.projectDirectory || (selected ? "" : input.defaultValue);
+  input.dataset.project = selected;
+}
 function bindForms() {
+  $("run-project").addEventListener("change", syncProjectDirectory);
+  $("node-workflow").addEventListener("change", (event) => {
+    selectedWorkflowId = event.target.value;
+    renderWorkflows();
+  });
   $("workflow-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const title = $("workflow-title").value.trim();
@@ -1595,7 +1633,9 @@ function bindForms() {
       action: $("run-action").value,
       adapter: $("run-adapter").value,
       projectId: $("run-project").value || null,
-      cwd: $("run-cwd").value.trim() || undefined,
+      cwd: $("run-project").value
+        ? undefined
+        : $("run-cwd").value.trim() || undefined,
       model: $("run-model").value.trim() || "auto",
       reasoningEffort: $("run-reasoning").value,
       delegation: $("run-delegation").value,
@@ -1633,7 +1673,7 @@ function bindForms() {
       });
       if (data.projectRoot) {
         $("workspace-root").value = data.projectRoot;
-        $("run-cwd").value = data.projectRoot;
+        if (!$("run-project").value) $("run-cwd").value = data.projectRoot;
       }
     } catch (error) {
       if (!/CANCELLED/i.test(error.message)) showToast(error.message, "error");
@@ -1647,6 +1687,7 @@ function bindForms() {
   });
   $("conversation-select").addEventListener("change", (event) => {
     selectedConversationId = event.target.value;
+    renderConversations();
     void loadConversation(selectedConversationId);
   });
   $("conversation-form").addEventListener("submit", async (event) => {

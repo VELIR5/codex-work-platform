@@ -44,6 +44,7 @@ jobs:
       - run: npm test
       - run: npm run test:coverage
       - run: npm run public-audit:release
+      - run: npm run build:managed
       - run: node --experimental-sqlite bin/build-p10-release.mjs --output output/.ci-release
       - run: node --experimental-sqlite bin/build-p10-release.mjs --verify --output output/.ci-release
       - name: Verify Windows ZIP packaging

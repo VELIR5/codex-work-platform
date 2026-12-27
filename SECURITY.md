@@ -15,5 +15,8 @@ operating system, reproduction steps, and a minimal proof of concept. Do not
 include credentials, tokens, private project files, or complete Codex
 transcripts.
 
-The workbench is designed for one local user and binds to loopback. That is a
-boundary, not a substitute for operating-system permissions or sandboxing.
+The personal workbench is designed for one local user. The separate managed
+package provides application roles for one controlled workstation. Both listen
+on loopback. Protect the OS account, browser, data directory and Codex login.
+Read the [deployment boundary](https://github.com/VELIR5/codex-work-platform/blob/main/docs/managed.md)
+before processing customer data. Never forward either listener to a network.

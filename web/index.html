@@ -15,6 +15,9 @@
       <div>
         <p class="eyebrow" data-i18n="localWorkbench">LOCAL WORKBENCH</p>
         <h1>Codex Work Platform</h1>
+        <small class="muted" data-i18n="independent"
+          >Independent third-party software by VELIR5</small
+        >
       </div>
       <div class="header-actions">
         <span id="freshness" class="freshness">Connecting…</span>
@@ -88,8 +91,8 @@
                   Your first local workflow
                 </h3>
                 <p class="muted" data-i18n="onboardingIntro">
-                  Complete these steps once. The workbench keeps your data on
-                  this computer.
+                  Work records stay local. Tasks send prompts and relevant
+                  context to the model service.
                 </p>
               </div>
             </div>
@@ -440,7 +443,8 @@
                         type="number"
                         min="1" /></label
                     ><label
-                      ><span data-i18n="costBudget">Cost budget</span
+                      ><span data-i18n="costBudget"
+                        >Cost target (record only)</span
                       ><input
                         id="node-cost-budget"
                         type="number"
@@ -618,7 +622,8 @@
                       type="number"
                       min="1" /></label
                   ><label
-                    ><span data-i18n="costBudget">Cost budget</span
+                    ><span data-i18n="costBudget"
+                      >Cost target (record only)</span
                     ><input
                       id="run-cost-budget"
                       type="number"
