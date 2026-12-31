@@ -2,6 +2,14 @@
 let buffer = "";
 let threadCounter = 0;
 const threadId = "019fake-thread";
+if (process.argv.includes("login")) {
+  console.log(process.env.FAKE_APP_LOGIN || "Logged in using ChatGPT");
+  process.exit(0);
+}
+if (process.argv.includes("--version")) {
+  console.log("codex-cli 0.180.0");
+  process.exit(0);
+}
 const send = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {
@@ -66,6 +74,37 @@ process.stdin.on("data", (chunk) => {
         id: message.id,
         result: { turn: { id: `turn-${threadCounter}`, status: "inProgress" } },
       });
+      if (process.env.FAKE_APP_DISCONNECT === "1") {
+        setTimeout(() => process.exit(23), 40);
+        continue;
+      }
+      const usage = {
+        inputTokens: 18,
+        outputTokens: 6,
+        cachedInputTokens: 4,
+        reasoningOutputTokens: 2,
+      };
+      setTimeout(() => {
+        send({
+          method: "thread/tokenUsage/updated",
+          params: {
+            threadId,
+            turnId: "turn-" + threadCounter,
+            tokenUsage: { last: usage, total: usage },
+          },
+        });
+        send({
+          method: "thread/tokenUsage/updated",
+          params: {
+            threadId,
+            turnId: "old-turn",
+            tokenUsage: {
+              last: usage,
+              total: { inputTokens: 999, outputTokens: 999 },
+            },
+          },
+        });
+      }, 15);
       setTimeout(
         () =>
           send({

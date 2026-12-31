@@ -267,22 +267,21 @@ export async function preflightPlatform(input = {}) {
     release.releaseRoot,
     codexCommand,
     roots.workspaceRoot,
-    { verifyExecution: true },
+    { verifyExecution: input.verifyExecution === true },
   );
-  const compatPort = Number(input.compatPort ?? input["legacyPort"] ?? 19737);
-  const webPort = Number(input.webPort ?? 19738);
-  if (
-    ![compatPort, webPort].every(
-      (port) => Number.isInteger(port) && port >= 1 && port <= 65535,
-    ) ||
-    compatPort === webPort
-  )
-    throw Error("PLATFORM_PORT_INVALID");
-  const [compatPortAvailable, webPortAvailable] = await Promise.all([
-    portAvailable(compatPort),
-    portAvailable(webPort),
-  ]);
-  const portsReady = compatPortAvailable && webPortAvailable;
+  const preferred = {
+    compatPort: Number(input.compatPort ?? input.legacyPort ?? 19737),
+    webPort: Number(input.webPort ?? 19738),
+  };
+  const selected = await findAvailablePortPair(preferred).catch((error) => {
+    if (error.message !== "NO_AVAILABLE_PORT_PAIR") throw error;
+    return null;
+  });
+  const { compatPort, webPort } = selected ?? preferred;
+  const portsReady = Boolean(selected);
+  const [compatPortAvailable, webPortAvailable] = portsReady
+    ? [true, true]
+    : await Promise.all([portAvailable(compatPort), portAvailable(webPort)]);
   const targetsReady =
     (!fs.existsSync(roots.installRoot) ||
       fs.readdirSync(roots.installRoot).length === 0) &&
@@ -294,6 +293,8 @@ export async function preflightPlatform(input = {}) {
     diskReady &&
     codex.available === true &&
     codex.authenticated === true &&
+    (input.verifyExecution !== true ||
+      codex.capabilities?.executionVerified === true) &&
     portsReady &&
     targetsReady;
   return {
@@ -306,7 +307,10 @@ export async function preflightPlatform(input = {}) {
     platformReady,
     node: { version: process.version, ready: nodeReady, minimum: "22.5.0" },
     codex,
+    executionCheckRequested: input.verifyExecution === true,
     ports: {
+      adjusted:
+        compatPort !== preferred.compatPort || webPort !== preferred.webPort,
       ready: portsReady,
       compatPort,
       compatPortAvailable,
@@ -546,11 +550,6 @@ function idempotentInstallation(installRoot, release) {
 export async function installPlatform(input = {}) {
   const release = verifyPortableRelease(releaseRootFrom(input.releaseRoot));
   const roots = normalizeRoots(input);
-  const selectedPorts = await findAvailablePortPair({
-    compatPort: input.compatPort,
-    webPort: input.webPort,
-  });
-  const effectiveInput = { ...input, ...roots, ...selectedPorts };
   if (
     fs.existsSync(roots.installRoot) &&
     fs.readdirSync(roots.installRoot).length
@@ -561,13 +560,16 @@ export async function installPlatform(input = {}) {
   assertEmptyOrMissing(roots.installRoot, "installRoot");
   assertEmptyOrMissing(roots.dataRoot, "dataRoot");
   const preflight = await preflightPlatform({
-    ...effectiveInput,
+    ...input,
+    ...roots,
     releaseRoot: release.releaseRoot,
   });
   if (!preflight.ready)
     throw Error(
-      `PREFLIGHT_FAILED:${JSON.stringify({ platform: preflight.platformReady, node: preflight.node.ready, codexAvailable: preflight.codex.available, codexAuthenticated: preflight.codex.authenticated, ports: preflight.ports.ready, disk: preflight.disk.ready, targets: preflight.targets.ready })}`,
+      `PREFLIGHT_FAILED:${JSON.stringify({ platform: preflight.platformReady, node: preflight.node.ready, codexAvailable: preflight.codex.available, codexAuthenticated: preflight.codex.authenticated, executionVerified: preflight.codex.capabilities?.executionVerified, reason: preflight.codex.reason, ports: preflight.ports.ready, disk: preflight.disk.ready, targets: preflight.targets.ready })}`,
     );
+  const { compatPort, webPort } = preflight.ports;
+  const effectiveInput = { ...input, ...roots, compatPort, webPort };
 
   const stageId = uniqueName("installing");
   const installStage = `${roots.installRoot}.${stageId}`;
@@ -1698,6 +1700,7 @@ function cliRoots(flags) {
     dataRoot: flags.get("--data-root"),
     workspaceRoot: flags.get("--workspace-root"),
     codexCommand: flags.get("--codex-command") || "codex",
+    verifyExecution: booleanFlag(flags, "--verify-execution", false),
     compatPort: integerFlag(
       flags,
       flags.has("--compat-port") ? "--compat-port" : "--legacy-port",
@@ -1804,6 +1807,10 @@ export async function runManagerCli(
         `${JSON.stringify({ ok: false, code: "COMMAND_UNKNOWN", command, usage })}\n`,
       );
       return 2;
+    }
+    if (result.ready === false || result.status === "FAIL") {
+      write(`${JSON.stringify({ ok: false, command, result })}\n`);
+      return 3;
     }
     write(`${JSON.stringify({ ok: true, command, result })}\n`);
     return 0;

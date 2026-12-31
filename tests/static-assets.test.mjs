@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile, symlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { serveWebAsset } from "../server/static-assets.mjs";
@@ -33,6 +33,25 @@ test("static asset service sends typed files and rejects escapes", async (t) => 
     "text/javascript; charset=utf-8",
   );
   assert.match(served.payload.toString(), /ok = true/);
+  assert.match(
+    served.headers["content-security-policy"],
+    /frame-ancestors 'none'/,
+  );
+  const other = await mkdtemp(path.join(os.tmpdir(), "cwp-outside-"));
+  t.after(() => rm(other, { recursive: true, force: true }));
+  await writeFile(path.join(other, "outside.txt"), "test only");
+  await symlink(
+    other,
+    path.join(root, "directory"),
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  const linked = responseRecorder();
+  serveWebAsset({
+    res: linked,
+    webRoot: root,
+    relativePath: "directory/outside.txt",
+  });
+  assert.equal(linked.status, 404);
 
   const escaped = responseRecorder();
   serveWebAsset({ res: escaped, webRoot: root, relativePath: "../secret.txt" });

@@ -2,13 +2,13 @@
 
 VELIR5 独立开发的第三方应用，与 OpenAI 无隶属关系，未获其官方背书。适合在一台受控电脑上，由一名操作员执行已获批准的任务，另一人复核结果，审计员另行留存证据。操作员需具备企业批准的 ChatGPT 工作区和本人的 Codex 使用权限。
 
-[英文指南](managed.md) · [验收记录](acceptance.md) · [下载版本](https://github.com/VELIR5/codex-work-platform/releases/tag/v1.2.0)
+[英文指南](managed.md) · [验收记录](acceptance.md) · [下载版本](https://github.com/VELIR5/codex-work-platform/releases/tag/v1.2.1)
 
 [试点交付范围](pilot.zh-CN.md)
 
 ## 第一次演示
 
-1. 下载 `codex-work-platform-v1.2.0-managed.zip` 和同名 `.sha256`。按下节校验并完整解压到独立目录。
+1. 下载 `codex-work-platform-v1.2.1-managed.zip` 和同名 `.sha256`。按下节校验并完整解压到独立目录。
 2. 准备受支持的 Node.js 22.17+ 或 24.x、Git 和现代浏览器。无需 npm install。进入解压目录运行以下命令。
 
 ```text
@@ -20,7 +20,7 @@ node --experimental-sqlite managed/demo.mjs
 4. 用 `operator` 登记相对目录 `sample`，选择“发布前检查”模板。可切换到工作区写入来演练补丁流程。提交后点击“锁定并切换”。
 5. 切到 `reviewer`，核对授权范围、文件快照和指令，选择批准并写明理由。切回 `operator`，打开待执行任务并点击执行。
 6. 等待待验收状态，必要时点击刷新。交给 `reviewer` 核对结果、文件列表和差异。验收后仅申请人可以从界面下载补丁。
-7. 切到 `auditor`，搜索 `REVIEWED`，校验记录并导出。导出包含全部事件。回执中的末条摘要需另存。
+7. 切到 `auditor`，搜索“验收结果”或 `REVIEWED`，查看“试点统计”，校验记录并导出。点击“保存回执”，将 JSON 回执独立保管。导出包含全部事件。
 8. 终端按 Ctrl+C 清理临时数据。下载文件另由浏览器管理。异常中断时管理员需检查临时目录残留。
 
 ## 下载校验
@@ -28,20 +28,20 @@ node --experimental-sqlite managed/demo.mjs
 在下载目录打开 PowerShell，比较两个 SHA-256 值。与发布页摘要不一致时停止。
 
 ```powershell
-(Get-FileHash -LiteralPath .\codex-work-platform-v1.2.0-managed.zip -Algorithm SHA256).Hash.ToLower()
-Get-Content -LiteralPath .\codex-work-platform-v1.2.0-managed.zip.sha256
+(Get-FileHash -LiteralPath .\codex-work-platform-v1.2.1-managed.zip -Algorithm SHA256).Hash.ToLower()
+Get-Content -LiteralPath .\codex-work-platform-v1.2.1-managed.zip.sha256
 ```
 
 在 macOS 或 Linux 上执行以下命令。
 
 ```sh
-shasum -a 256 -c codex-work-platform-v1.2.0-managed.zip.sha256
+shasum -a 256 -c codex-work-platform-v1.2.1-managed.zip.sha256
 ```
 
 如已配置 GitHub CLI，可另核对发布来源。此操作需要访问 GitHub。
 
 ```text
-gh attestation verify codex-work-platform-v1.2.0-managed.zip --repo VELIR5/codex-work-platform
+gh attestation verify codex-work-platform-v1.2.1-managed.zip --repo VELIR5/codex-work-platform
 ```
 
 包内 `managed-manifest.json` 用于检查解压文件的完整性，`sbom.cdx.json` 列出交付文件。外部 Node、Git、浏览器、操作系统与 Codex CLI 需要客户另行管理。包中没有个人版兼容运行时。GitHub 来源证明和包内清单均不能替代 Windows 或 macOS 的系统签名。
@@ -99,7 +99,17 @@ node --experimental-sqlite managed/cli.mjs doctor --data ../pilot/data
 node --experimental-sqlite managed/cli.mjs serve --data ../pilot/data
 ```
 
-检查 `doctor` 输出的 `result.preflight`、`integrity`、`roles`、`workspaceBound` 和 `cli`。顶层 `ok` 仅说明命令运行成功。预检不提交模型任务。服务默认地址为 `http://127.0.0.1:19838`，可用 `--port 19839` 指定其他端口。保持服务窗口打开。每个实例仅有一个有效应用会话，下一人成功登录会撤销旧会话。交接前务必锁定并确认屏幕返回登录页。页面闲置约 5 分钟后自动退出，浏览器后台计时可能延迟。退出页面不会中止已开始的任务。操作员可从任务详情停止运行。
+检查 `doctor` 输出的 `result.preflight`、`integrity`、`roles`、`workspaceBound` 和 `cli`。默认顶层 `ok` 表示检查命令运行成功。给 `doctor` 加上 `--strict true` 后，预检未通过会返回非零退出码。预检不调用模型，工作区权限在实际执行时由 Codex 校验。
+
+默认访问 `http://127.0.0.1:19838`，也可用 `--port 19839` 指定其他端口。保持服务窗口打开。每个实例只允许一个有效会话，下一人成功登录会撤销旧会话。交接前务必锁定并确认屏幕返回登录页。服务端在闲置 5 分钟或策略时限到达时使会话失效，后台刷新不延长时限。浏览器挂起可能延迟清屏。锁定不会中止在途任务，操作员可从详情停止运行。
+
+## 查找任务和保管审计
+
+在任务页点击状态计数可快速筛选。可同时选择项目、状态，输入标题、申请人或任务编号。审计页支持中英文操作名、编号、摘要和日期范围。日期筛选使用 UTC，列表时间按浏览器本地时区显示，点开单条记录可查看完整时间。
+
+“校验记录”核对事件链、身份角色、任务、决策及仍保留的结果。发现不一致时保留原件、备份和独立回执，先查清差异。已按保留策略删除的正文无法复原或重新校验。审计员导出的 NDJSON 始终包含完整事件，JSON 回执记录实例、条数、末条摘要与文件 SHA-256。请在独立受控位置另存回执。不要把导出、回执或统计文件放入项目或安装包目录。
+
+“试点统计”按提交日期选择申请，计入截至当前审计序号的后续决定。关键词和操作筛选不影响统计。等待时间取提交至批准或拒绝的中位数，时钟回拨造成的负值单列。通过率分母为通过和退回的结果总数。没有样本时显示横线，JSON 中为 `null`。用相同的日期和审核过的导出文件可以离线复算。导出动作也会写入审计，因此不同时刻的报告序号可能不同。
 
 ## 执行边界
 
@@ -107,7 +117,7 @@ node --experimental-sqlite managed/cli.mjs serve --data ../pilot/data
 - 执行前重新核对申请、策略和文件内容。应用将普通文件复制到本机临时目录并初始化独立 Git 库，不带原历史和远端。执行器只接收这份副本作为工作目录。批准范围涵盖整项任务，工具不会逐条弹出应用审批。只读任务检测到副本有变化时按失败处理。
 - 应用通过 CLI 请求限制工作区读写，关闭命令网络、网页搜索、插件、应用、浏览器和自动委派。组织策略、工具配置和操作系统能力会影响实际权限。请由管理员限制本机工具、MCP、钩子和出口，禁止访问真实凭证。使用受控账户、加密磁盘和单独的临时目录。参阅[权限说明](https://learn.chatgpt.com/docs/permissions)和[组织配置](https://learn.chatgpt.com/docs/enterprise/managed-configuration)。
 - 项目、审批、结果、补丁和审计保存在客户电脑。联网运行时，指令及模型所需上下文可能发送给 OpenAI。工作台没有自建云端遥测。客户仍需审核模型服务条款、组织的数据策略、浏览器下载与系统备份。仅在企业批准这个数据流后接入真实项目。
-- 只发放通过验收的文本补丁，限 100 个文件、2 MiB 与有效 UTF-8。结果文本超过 32,000 字符时需退回，二进制等不支持的输出无法交付。补丁由客户复核后自行合并。先在独立分支运行 `git apply --check 文件路径`，核对差异和测试结果后再决定是否应用。任何人都不应将生成代码直接投入生产。
+- 只发放通过验收的文本补丁，限 100 个文件、2 MiB 与有效 UTF-8。程序先在临时基线副本回放补丁，再核对文件摘要。超过 32,000 字符的结果需退回。二进制或无法完整复现的修改不能交付。客户应另在独立分支运行 `git apply --check 文件路径`，核对差异和测试结果后再决定是否应用。
 
 ## 停机管理
 
@@ -126,7 +136,9 @@ node --experimental-sqlite managed/cli.mjs serve --data ../pilot/data
 | 恢复至已建的空目录                   | `restore --data ../pilot/restored --file ../pilot/backups/first.sqlite --sha256 BACKUP_SHA256` |
 | 预览 90 天前已结束任务的清理范围     | `retention --data ../pilot/data --days 90`                                                     |
 | 按预览回执清理                       | `retention --data ../pilot/data --days 90 --confirm PREVIEW_DIGEST`                            |
-| 核对导出记录                         | `verify-audit --file events.ndjson --sha256 LAST_RECORD_DIGEST`                                |
+| 校验审计文件及回执                   | `verify-audit --file events.ndjson --receipt events.receipt.json`                              |
+| 复算试点统计（起止日期可选）         | `report --file events.ndjson --receipt events.receipt.json --from 2026-12-01 --to 2026-12-31`  |
+| 仅核对旧版末条摘要与事件链           | `verify-audit --file events.ndjson --sha256 LAST_RECORD_DIGEST`                                |
 | 核对历史回执                         | `verify-anchor --data ../pilot/data --sequence N --sha256 LAST_RECORD_DIGEST`                  |
 
 将导出时的记录数作为 N，将该次回执的末条摘要作为 LAST_RECORD_DIGEST。每次恢复后用最近一次独立留存的回执核对。若出现 `AUDIT_ANCHOR_MISMATCH`，可能恢复到了更早的记录或另一个分支。请先保留双方证据并核对恢复点，确认缺失范围后再投入使用。

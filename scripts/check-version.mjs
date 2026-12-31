@@ -66,9 +66,30 @@ const checks = {
     const versions = [
       ...content.matchAll(/codex-work-platform-v(\d+\.\d+\.\d+)/g),
     ];
+    const linux =
+      file === "README.md" ||
+      file === "README.zh-CN.md" ||
+      file === "docs/user-guide.md";
     return (
       versions.length > 0 &&
-      versions.every((match) => match[1] === PRODUCT_VERSION)
+      versions.every((match) => match[1] === PRODUCT_VERSION) &&
+      (!linux ||
+        content.includes(
+          `codex-work-platform-v${PRODUCT_VERSION}-linux-x64.tar.gz`,
+        ))
+    );
+  }),
+  managedLinks: [
+    "managed/README.md",
+    "docs/managed.md",
+    "docs/managed.zh-CN.md",
+  ].every((file) => {
+    const content = fs.readFileSync(path.join(root, file), "utf8");
+    const links = [
+      ...content.matchAll(/\/(?:blob|releases\/tag)\/v(\d+\.\d+\.\d+)/g),
+    ];
+    return (
+      links.length > 0 && links.every((match) => match[1] === PRODUCT_VERSION)
     );
   }),
   packageName: packageJson.name === PRODUCT_ID,

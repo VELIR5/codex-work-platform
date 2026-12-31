@@ -91,7 +91,7 @@ try {
         adapter: "local-codex-app-server",
         available: verified,
         authenticated: true,
-        capabilities: { executionVerified: verified },
+        capabilities: { modelListAvailable: verified, executionVerified: null },
         reason: verified ? null : "CODEX_APP_SERVER_UNAVAILABLE",
       },
     ],

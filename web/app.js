@@ -140,7 +140,7 @@ const translations = {
     maxSubagents: "Max subagents",
     subagentModel: "Subagent model",
     subagentReasoning: "Subagent reasoning",
-    tokenBudget: "Token budget",
+    tokenBudget: "Token budget (checked after execution)",
     costBudget: "Cost target (record only)",
     workingDirectory: "Working directory",
     policyManual:
@@ -271,7 +271,7 @@ const translations = {
     maxSubagents: "最大子代理数",
     subagentModel: "子代理模型",
     subagentReasoning: "子代理思考程度",
-    tokenBudget: "Token 预算",
+    tokenBudget: "Token 预算（执行后核对）",
     costBudget: "成本目标（仅记录）",
     workingDirectory: "工作目录",
     policyManual:
@@ -488,8 +488,8 @@ async function api(url, options = {}) {
       "idempotency-key",
       headers.get("idempotency-key") || crypto.randomUUID(),
     );
-    if (requestToken) headers.set("x-cwp-request-token", requestToken);
   }
+  if (requestToken) headers.set("x-cwp-request-token", requestToken);
   const timeoutSignal =
     !requestOptions.signal &&
     Number.isFinite(timeoutMs) &&
@@ -576,6 +576,7 @@ function actionButtons(run) {
   }
   if (
     !run.supersededBy &&
+    run.phase !== "completion-expired" &&
     ["FAILED", "MANUAL_INTERVENTION"].includes(run.state) &&
     Number(run.attempt || 1) < Number(run.maxAttempts || 2)
   )
@@ -586,7 +587,22 @@ function actionButtons(run) {
         () => act(`/api/p10/runs/${run.id}/retry`, {}),
       ),
     );
-  if (["FAILED", "MANUAL_INTERVENTION", "COMPLETED"].includes(run.state))
+  if (
+    run.phase === "completion-expired" &&
+    run.state === "MANUAL_INTERVENTION" &&
+    !run.supersededBy
+  )
+    fragment.append(
+      button(
+        locale === "zh-CN" ? "重新申请验收" : "Request review again",
+        "primary",
+        () => act(`/api/p10/runs/${run.id}/actions`, { action: "REVIEW" }),
+      ),
+    );
+  if (
+    !run.workflowExecutionId &&
+    ["FAILED", "MANUAL_INTERVENTION", "COMPLETED"].includes(run.state)
+  )
     fragment.append(
       button(t("removeRun"), "danger", async () => {
         if (!confirm(t("confirmDeleteRun"))) return;
@@ -612,6 +628,24 @@ function runCard(run) {
   meta.className = "card-meta";
   meta.textContent = `${run.adapter || "mock"} · ${run.phase || ""} · ${Number(run.progress || 0)}% · ${String(run.id).slice(0, 8)}`;
   article.append(meta);
+  if (run.tokenBudget || Number.isSafeInteger(run.usage?.inputTokens)) {
+    const info = document.createElement("div");
+    info.className = "card-meta" + (run.usageReviewRequired ? " error" : "");
+    const tokens = run.usage?.inputTokens + run.usage?.outputTokens;
+    const total = Number.isSafeInteger(tokens)
+      ? (run.usage?.partial ? "≥ " : "") + tokens.toLocaleString()
+      : "—";
+    info.textContent =
+      "Tokens · " +
+      total +
+      (run.tokenBudget ? " / " + run.tokenBudget.toLocaleString() : "") +
+      (run.usageReviewRequired
+        ? locale === "zh-CN"
+          ? " · 用量不完整，请人工核对"
+          : " · Incomplete usage, review required"
+        : "");
+    article.append(info);
+  }
   if (run.displayError || run.error) {
     const error = document.createElement("div");
     error.className = "card-meta error";
@@ -1415,7 +1449,18 @@ async function loadBrief(projectId, revealQuotes = false) {
     if (briefRequest === request) briefRequest = null;
   }
 }
-async function act(url, body, method = "POST") {
+const submitting = new Map();
+function act(url, body, method = "POST") {
+  const key = JSON.stringify([method, url, body]);
+  if (!submitting.has(key)) {
+    submitting.set(
+      key,
+      submitAction(url, body, method).finally(() => submitting.delete(key)),
+    );
+  }
+  return submitting.get(key);
+}
+async function submitAction(url, body, method) {
   try {
     await api(url, { method, body: JSON.stringify(body) });
     showToast(t("actionSubmitted"));
@@ -1478,7 +1523,8 @@ function syncAdapterOptions(local, appServer) {
   const appServerReady = Boolean(
     appServer?.available &&
     appServer?.authenticated &&
-    appServer?.capabilities?.executionVerified === true,
+    (appServer?.capabilities?.modelListAvailable ??
+      appServer?.capabilities?.executionVerified) === true,
   );
   for (const id of ["node-adapter", "run-adapter"]) {
     const select = $(id);
@@ -1666,17 +1712,31 @@ function bindForms() {
     await act("/api/p10/settings/project-root", { projectRoot });
   });
   $("pick-workspace").addEventListener("click", async () => {
+    const picker = $("pick-workspace");
+    picker.disabled = true;
     try {
       const data = await api("/api/p10/settings/pick-directory", {
         method: "POST",
         body: JSON.stringify({}),
+        timeoutMs: 35000,
       });
       if (data.projectRoot) {
         $("workspace-root").value = data.projectRoot;
         if (!$("run-project").value) $("run-cwd").value = data.projectRoot;
       }
     } catch (error) {
-      if (!/CANCELLED/i.test(error.message)) showToast(error.message, "error");
+      if (/NATIVE_DIRECTORY_PICKER/.test(error.message)) {
+        $("workspace-root").focus();
+        showToast(
+          locale === "zh-CN"
+            ? "无法打开目录选择器，请在输入框中填写工作目录的完整路径。"
+            : "Enter the full workspace path in the field. The folder picker is unavailable.",
+          "error",
+        );
+      } else if (!/CANCELLED/i.test(error.message))
+        showToast(error.message, "error");
+    } finally {
+      picker.disabled = false;
     }
   });
   $("new-project-toggle").addEventListener("click", () => {

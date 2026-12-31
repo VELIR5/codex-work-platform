@@ -1,6 +1,6 @@
 {
   "name": "codex-work-platform",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "A local-first Codex workflow workbench with approvals, durable state, and recoverable execution.",
   "license": "MIT",
   "author": {
@@ -52,13 +52,14 @@
     "test:installer": "node --experimental-sqlite --test tests/platform-manager.test.mjs",
     "test:e2e": "node --experimental-sqlite scripts/e2e-smoke.mjs && node --experimental-sqlite scripts/managed-smoke.mjs",
     "test:managed": "node --experimental-sqlite --test --test-concurrency=1 tests/managed*.test.mjs",
+    "test:managed:coverage": "node --experimental-sqlite --experimental-test-coverage --test --test-concurrency=1 --test-coverage-include=\"managed/*.mjs\" --test-coverage-lines=90 --test-coverage-branches=80 tests/managed*.test.mjs",
     "build:managed": "node bin/build-managed.mjs",
     "public-audit": "node scripts/public-audit.mjs",
     "public-audit:release": "node scripts/public-audit.mjs --release",
     "build": "node --experimental-sqlite bin/build-p10-release.mjs",
     "build:clean": "node --experimental-sqlite bin/build-p10-release.mjs --previous-limit 0",
     "verify-release": "node --experimental-sqlite scripts/verify-release.mjs",
-    "release:check": "npm run check && npm run format:check && npm audit --audit-level=high && npm test && npm run test:coverage && npm run test:e2e && npm run public-audit:release && npm run build && npm run verify-release && npm run build:managed"
+    "release:check": "npm run check && npm run format:check && npm audit --audit-level=high && npm test && npm run test:coverage && npm run test:managed:coverage && npm run test:e2e && npm run public-audit:release && npm run build && npm run verify-release && npm run build:managed"
   },
   "engines": {
     "node": ">=22.5.0"

@@ -61,11 +61,6 @@ if ($AutoApproveHighRisk) { $common += @('--auto-approve-high-risk', 'true') }
 
 try {
   Write-Step 'Checking Node.js, Codex CLI, ChatGPT sign-in, disk space, and target folders...' $zh.checking
-  $preflight = Invoke-PlatformManager 'preflight' $common
-  if (-not $preflight.result.ready) {
-    throw "Preflight did not pass: $($preflight.result | ConvertTo-Json -Compress)"
-  }
-
   Write-Step 'Installing Codex Work Platform...' $zh.installing
   $installed = Invoke-PlatformManager 'install' $common
   $installedRoot = [string]$installed.result.installation.installRoot

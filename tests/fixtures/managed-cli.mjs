@@ -5,7 +5,11 @@ else if (args.includes("--help"))
   console.log("--sandbox --json --ephemeral --ignore-user-config");
 else if (args.includes("login"))
   console.log(
-    mode === "invalid" ? "Logged in using API key" : "Logged in using ChatGPT",
+    mode === "negative"
+      ? "Not logged in using ChatGPT"
+      : mode === "invalid"
+        ? "Logged in using API key"
+        : "Logged in using ChatGPT",
   );
 else {
   assert.equal(process.env.OPENAI_API_KEY, undefined);
@@ -52,6 +56,7 @@ else {
         },
       }),
     );
+    if (mode === "failed") console.log(JSON.stringify({ type: "turn.failed" }));
     if (mode !== "incomplete")
       console.log(
         JSON.stringify({
@@ -59,5 +64,7 @@ else {
           usage: { input_tokens: 91, output_tokens: 22 },
         }),
       );
+    if (mode === "next") console.log(JSON.stringify({ type: "turn.started" }));
+    if (mode === "nonzero") process.exitCode = 7;
   }
 }

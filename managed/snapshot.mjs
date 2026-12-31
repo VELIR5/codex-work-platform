@@ -13,8 +13,20 @@ export function snapshot(root) {
   const chunk = Buffer.allocUnsafe(64 * 1024);
   function visit(dir, depth) {
     requireCondition(depth <= 40, "SNAPSHOT_LIMIT", 413);
+    requireCondition(
+      fs.lstatSync(dir).isDirectory(),
+      "SNAPSHOT_PRIVATE_OR_LINK",
+      409,
+    );
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (entry.name.toLowerCase() === ".git") continue;
+      if (entry.name.toLowerCase() === ".git") {
+        requireCondition(
+          !entry.isSymbolicLink(),
+          "SNAPSHOT_PRIVATE_OR_LINK",
+          409,
+        );
+        continue;
+      }
       const name = path.join(dir, entry.name);
       requireCondition(++entries <= 15000, "SNAPSHOT_LIMIT", 413);
       requireCondition(
@@ -24,13 +36,19 @@ export function snapshot(root) {
             ".aws",
             ".gnupg",
             ".codex",
+            ".agents",
+            ".kube",
+            ".azure",
+            ".docker",
+            ".gitconfig",
+            ".envrc",
             "auth.json",
             ".npmrc",
             ".netrc",
             ".git-credentials",
             ".pypirc",
           ].includes(entry.name.toLowerCase()) &&
-          !/^\.env(?:$|\.(?!example$))|\.(?:pem|pfx|key|p12|sqlite|ndjson)$/i.test(
+          !/^\.env(?:$|\.(?!example$))|\.(?:pem|pfx|key|p12|sqlite3?(?:-wal|-shm|-journal)?|ndjson)$/i.test(
             entry.name,
           ),
         "SNAPSHOT_PRIVATE_OR_LINK",
@@ -52,6 +70,11 @@ export function snapshot(root) {
           "SNAPSHOT_REGULAR_FILES_ONLY",
           409,
         );
+        requireCondition(
+          bytes + stat.size <= 256 * 1024 * 1024,
+          "SNAPSHOT_LIMIT",
+          413,
+        );
         const hash = createHash("sha256");
         let count;
         while ((count = fs.readSync(fd, chunk, 0, chunk.length, null)) > 0) {
@@ -59,6 +82,14 @@ export function snapshot(root) {
           requireCondition(bytes <= 256 * 1024 * 1024, "SNAPSHOT_LIMIT", 413);
           hash.update(chunk.subarray(0, count));
         }
+        const end = fs.fstatSync(fd);
+        requireCondition(
+          stat.size === end.size &&
+            stat.mtimeMs === end.mtimeMs &&
+            stat.ctimeMs === end.ctimeMs,
+          "APPROVED_INPUT_CHANGED",
+          409,
+        );
         files.set(path.relative(root, name).split(path.sep).join("/"), [
           hash.digest("hex"),
           stat.mode & 511,

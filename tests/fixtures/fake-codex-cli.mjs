@@ -58,7 +58,7 @@ if (executionProbe) {
     item: {
       id: "probe-item",
       type: "agent_message",
-      text: "CODEX_WORK_PLATFORM_PROBE_OK",
+      text: mode === "wrong-probe" ? "wrong" : "CODEX_WORK_PLATFORM_PROBE_OK",
     },
   });
   send({
@@ -84,6 +84,10 @@ send({
   },
 });
 if (mode === "disconnect") process.exit(0);
+if (mode === "no-usage") {
+  send({ type: "turn.completed" });
+  process.exit(0);
+}
 send({
   type: "turn.completed",
   usage: {

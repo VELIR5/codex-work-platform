@@ -13,7 +13,7 @@ Codex 工作台是一套本机优先的 Codex 工作流工具，支持项目、�
 
 ## 环境要求
 
-- Windows 10/11 或 macOS arm64；
+- Windows 10/11 x64、macOS arm64 或 Linux x64
 - [Node.js 22.5 或更高版本](https://nodejs.org/en/download)；
 - [当前 Codex CLI](https://learn.chatgpt.com/docs/codex/cli)；
 - 使用官方 ChatGPT/Codex 账号完成 `codex login`。
@@ -46,14 +46,26 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install-windows.ps1 -Start
 从[最新版本](https://github.com/VELIR5/codex-work-platform/releases/latest)下载 macOS 压缩包并[核对校验值](docs/user-guide.md#verify-the-download)。在终端进入下载目录后运行以下命令。
 
 ```bash
-mkdir -p codex-work-platform-v1.2.0 &&
-  tar -xzf codex-work-platform-v1.2.0-macos-arm64.tar.gz -C codex-work-platform-v1.2.0 &&
-  cd codex-work-platform-v1.2.0 &&
+mkdir -p codex-work-platform-v1.2.1 &&
+  tar -xzf codex-work-platform-v1.2.1-macos-arm64.tar.gz -C codex-work-platform-v1.2.1 &&
+  cd codex-work-platform-v1.2.1 &&
   chmod +x ./install-macos.command &&
   CWP_START=1 ./install-macos.command
 ```
 
-服务就绪后浏览器会自动打开。使用期间请保持启动窗口或终端打开；按
+### Linux x64
+
+从[最新版本](https://github.com/VELIR5/codex-work-platform/releases/latest)下载 `linux-x64.tar.gz` 及同名 `.sha256`，在下载目录运行以下命令。
+
+```bash
+sha256sum -c codex-work-platform-v1.2.1-linux-x64.tar.gz.sha256 &&
+  mkdir codex-work-platform-v1.2.1-linux &&
+  tar -xzf codex-work-platform-v1.2.1-linux-x64.tar.gz -C codex-work-platform-v1.2.1-linux &&
+  cd codex-work-platform-v1.2.1-linux &&
+  CWP_START=1 sh ./install-linux.sh
+```
+
+服务就绪后浏览器会自动打开。使用期间请保持启动窗口或终端打开。按
 `Ctrl+C` 或关闭窗口即可停止服务。
 
 安装程序会将程序、数据、工作目录和备份分开保存。具体位置和生命周期
@@ -67,7 +79,7 @@ mkdir -p codex-work-platform-v1.2.0 &&
 4. 派发工作流，处理需要审批的操作。
 5. 在“Activity”中查看进度、产物、事件和会话。
 
-首次环境检查会进行真实的只读测试，最多可能需要两分钟。如果 App Server
+安装时只检查本机环境。点击验证会在空临时目录发起真实的只读模型测试，可能消耗额度，最多需要两分钟。如果 App Server
 不可用而 Local Codex CLI 可用，工作台会自动选择本地 CLI。
 
 ## 停止、备份和升级

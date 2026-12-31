@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { chromium } from "@playwright/test";
 import { fixture } from "../tests/managed-fixture.mjs";
 import { verifyExport } from "../managed/audit.mjs";
@@ -22,10 +23,11 @@ try {
   };
   const button = (page, name) =>
     page.getByRole("button", { name, exact: true });
-  const page = await browser.newPage({
+  const context = await browser.newContext({
     locale: "zh-CN",
     viewport: { width: 1366, height: 840 },
   });
+  const page = await context.newPage();
   page.setDefaultTimeout(5500);
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => {
@@ -71,6 +73,15 @@ try {
   await button(op, "提交申请").click();
   await op.getByText("发布前检查", { exact: true }).waitFor();
   await capture(op, "requests");
+  await op.locator(".metric").first().click();
+  await op.locator('.metric[aria-pressed="true"]').waitFor();
+  await op.locator("[name=jobQuery]").fill("nobody");
+  await button(op, "筛选").click();
+  await op.getByText("当前筛选没有结果").waitFor();
+  await button(op, "重置").click();
+  await op.getByText("发布前检查", { exact: true }).waitFor();
+  await op.setViewportSize({ width: 375, height: 812 });
+  await capture(op, "requests-mobile");
   const reviewer = await signIn("reviewer");
   const openJob = (page) =>
     page
@@ -102,6 +113,8 @@ try {
   await button(reviewer, "Record decision").click();
   await reviewer.locator(".pill.accepted").waitFor();
   await button(reviewer, "Audit log").click();
+  await reviewer.locator("button.audit-row").first().waitFor();
+  assert.equal(await button(reviewer, "Pilot report").count(), 0);
   assert.equal(await button(reviewer, "Export NDJSON").count(), 0);
   const aud = await signIn("auditor", "zh-CN", 390);
   await aud.locator("button.audit-row").first().waitFor();
@@ -113,6 +126,28 @@ try {
   await aud.locator("button.audit-row").nth(2).waitFor({ state: "detached" });
   assert.equal(await aud.locator("button.audit-row").count(), 2);
   await capture(aud, "audit");
+  await aud.locator("[name=search]").fill("验收");
+  await aud.locator("[name=action]").selectOption("RESULT_REVIEWED");
+  await button(aud, "筛选").click();
+  await aud.locator("button.audit-row").nth(1).waitFor({ state: "detached" });
+  assert.equal(
+    await aud.locator("button.audit-row strong").textContent(),
+    "验收结果",
+  );
+  await button(aud, "试点统计").click();
+  await aud.locator(".report-stats").waitFor();
+  assert.equal(
+    await aud.locator(".report-stats b").nth(2).textContent(),
+    "100%",
+  );
+  await capture(aud, "report");
+  const reportDownload = aud.waitForEvent("download");
+  await button(aud, "保存统计 JSON").click();
+  const report = JSON.parse(
+    await readFile(await (await reportDownload).path(), "utf8"),
+  );
+  assert.equal(report.outcomes.accepted, 1);
+  await button(aud, "关闭").click();
   await button(aud, "校验记录").click();
   await aud.getByRole("heading", { name: "校验通过" }).waitFor();
   await button(aud, "关闭").click();
@@ -121,10 +156,28 @@ try {
   const file = await (await download).path();
   const digest = await aud.locator("dialog dd").nth(1).textContent();
   await verifyExport(file, digest);
+  const receiptDownload = aud.waitForEvent("download");
+  await button(aud, "保存回执").click();
+  const receipt = JSON.parse(
+    await readFile(await (await receiptDownload).path(), "utf8"),
+  );
+  assert.ok((await verifyExport(file, receipt)).sequence > 2);
   await button(aud, "关闭").click();
   await button(aud, "执行策略").click();
   await aud.getByText("当前限制").waitFor();
   await capture(aud, "policy");
+  const other = await page.context().newPage();
+  other.setDefaultTimeout(5500);
+  await other.goto(f.url);
+  await other.locator("[name=id]").fill(f.accounts.operator.id);
+  await other.locator("[name=key]").fill(f.accounts.operator.key);
+  await other.locator("#login button").click();
+  await other.locator("#shell").waitFor();
+  await page.locator("#login").waitFor();
+  assert.equal(await page.locator("#content").textContent(), "");
+  await other.locator("#signout").click();
+  await other.close();
+  await signIn("auditor", "zh-CN");
   await button(aud, "锁定并切换").click();
   await aud.locator("#login").waitFor();
   assert.equal(await aud.locator("#content").textContent(), "");

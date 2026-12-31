@@ -193,6 +193,9 @@ export class StateStore {
     this.lockPath = `${this.databasePath}.lock`;
     this.lockHandle = null;
     this.readOnly = options.readOnly === true;
+    // In the control process only, state.events holds uncommitted events.
+    // Diagnostic, migration and export callers retain full snapshot semantics.
+    this.appendEvents = options.appendEvents === true;
     this.lastIndex = null;
     this.lastEventSequence = 0;
     this.migratedFrom = null;
@@ -201,7 +204,8 @@ export class StateStore {
   open() {
     if (typeof DatabaseSync !== "function")
       throw Error("NODE_SQLITE_REQUIRED:use Node.js 22.5 or newer");
-    fs.mkdirSync(path.dirname(this.databasePath), { recursive: true });
+    if (!this.readOnly)
+      fs.mkdirSync(path.dirname(this.databasePath), { recursive: true });
     const existed = fs.existsSync(this.databasePath);
     if (this.readOnly && !fs.existsSync(this.databasePath))
       throw Error("CONTROL_DB_READ_ONLY_MISSING");
@@ -310,7 +314,7 @@ export class StateStore {
         this.database.close();
       } catch {}
       this.database = null;
-      this.#releaseLock();
+      if (!this.readOnly) this.#releaseLock();
       throw Error(`CONTROL_DB_SCHEMA_FAILED:${error.message}`);
     }
     return this;
@@ -330,11 +334,13 @@ export class StateStore {
         parsePayload(row.payload, `${row.collection}:${row.id}`),
       );
     }
-    const eventRows = this.database
-      .prepare("SELECT payload FROM p10_events ORDER BY sequence ASC")
-      .all();
+    const eventRows = this.appendEvents
+      ? []
+      : this.database
+          .prepare("SELECT payload FROM p10_events ORDER BY sequence ASC")
+          .all();
     state.events = eventRows.map((row) => parsePayload(row.payload, "events"));
-    this.lastEventSequence = Number(state.events.at(-1)?.sequence ?? 0);
+    this.latestEventSequence();
     const idempotencyRows = this.database
       .prepare("SELECT scope, payload FROM p10_idempotency")
       .all();
@@ -356,7 +362,7 @@ export class StateStore {
 
     const hasRows =
       objectRows.length ||
-      eventRows.length ||
+      this.lastEventSequence ||
       idempotencyRows.length ||
       directoryRows.length ||
       settingRows.length;
@@ -381,6 +387,7 @@ export class StateStore {
         .run("legacySanitizedAt", new Date().toISOString());
     }
     if (
+      !this.readOnly &&
       !hasRows &&
       !migrated &&
       this.legacyStatePath &&
@@ -397,6 +404,7 @@ export class StateStore {
       const imported = validateImportedState(
         normalizePersistedState(redactDeep(legacy)),
       );
+      imported.events.sort((a, b) => a.sequence - b.sequence);
       this.save(imported, { migration: this.legacyStatePath });
       // Keep an immutable local copy of the pre-migration file, then replace
       // the legacy sidecar with a redacted export so future backups cannot
@@ -424,7 +432,7 @@ export class StateStore {
     if (this.readOnly) throw Error("CONTROL_DB_READ_ONLY");
     if (!this.database) this.open();
     const clean = normalizePersistedState(redactDeep(safeSnapshot(state)));
-    const nextIndex = this.#index(clean, this.lastIndex);
+    const nextIndex = this.#index(clean);
     const previous = this.lastIndex ?? new Map();
     try {
       this.database.exec("BEGIN IMMEDIATE");
@@ -434,7 +442,8 @@ export class StateStore {
           clean[collection],
           previous.get(collection) ?? new Map(),
         );
-      this.#syncEvents(clean.events, previous.get("events") ?? new Map());
+      if (this.appendEvents) this.#appendEvents(clean.events);
+      else this.#syncEvents(clean.events, previous.get("events") ?? new Map());
       this.#syncIdempotency(
         clean.idempotency,
         previous.get("idempotency") ?? new Map(),
@@ -469,7 +478,12 @@ export class StateStore {
       }
       this.database.exec("COMMIT");
       this.lastIndex = nextIndex;
-      this.lastEventSequence = Number(clean.events.at(-1)?.sequence ?? 0);
+      if (this.appendEvents) {
+        this.lastEventSequence = Number(
+          clean.events.at(-1)?.sequence ?? this.lastEventSequence,
+        );
+        state.events.length = 0;
+      } else this.latestEventSequence();
       return true;
     } catch (error) {
       try {
@@ -480,6 +494,7 @@ export class StateStore {
   }
 
   exportLegacy(state, targetPath) {
+    if (this.appendEvents) throw Error("FULL_SNAPSHOT_REQUIRED");
     const target = path.resolve(String(targetPath));
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(
@@ -569,7 +584,7 @@ export class StateStore {
   close() {
     if (!this.database) return;
     try {
-      this.database.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+      if (!this.readOnly) this.database.exec("PRAGMA wal_checkpoint(TRUNCATE)");
     } catch {}
     try {
       this.database.close();
@@ -625,19 +640,18 @@ export class StateStore {
   }
 
   #releaseLock() {
-    if (this.lockHandle !== null) {
-      try {
-        fs.closeSync(this.lockHandle);
-      } catch {}
-      this.lockHandle = null;
-    }
+    if (this.lockHandle === null) return;
+    try {
+      fs.closeSync(this.lockHandle);
+    } catch {}
+    this.lockHandle = null;
     try {
       const current = JSON.parse(fs.readFileSync(this.lockPath, "utf8"));
       if (Number(current.pid) === process.pid) fs.unlinkSync(this.lockPath);
     } catch {}
   }
 
-  #index(state, priorIndex = this.lastIndex) {
+  #index(state) {
     const index = new Map();
     for (const collection of COLLECTIONS) {
       const rows = new Map();
@@ -647,36 +661,13 @@ export class StateStore {
       }
       index.set(collection, rows);
     }
-    const events = new Map();
-    const priorEvents = priorIndex?.get("events");
-    const priorLastKey = priorEvents?.size
-      ? String(this.lastEventSequence || [...priorEvents.keys()].at(-1))
-      : null;
-    const boundary =
-      priorEvents?.size && (state.events?.length ?? 0) >= priorEvents.size
-        ? state.events?.[priorEvents.size - 1]
-        : null;
-    const appendOnly = Boolean(
-      boundary &&
-      priorLastKey &&
-      String(idFor("events", boundary)) === String(priorLastKey) &&
-      priorEvents.get(String(priorLastKey)) === payloadFor(boundary),
-    );
-    if (appendOnly) {
-      for (const [key, payload] of priorEvents) events.set(key, payload);
-      for (const item of (state.events ?? []).slice(priorEvents.size)) {
-        const key = idFor("events", item);
-        if (Number.isSafeInteger(key) && key > 0)
-          events.set(String(key), payloadFor(item));
-      }
-    } else {
-      for (const item of state.events ?? []) {
-        const key = idFor("events", item);
-        if (Number.isSafeInteger(key) && key > 0)
-          events.set(String(key), payloadFor(item));
-      }
-    }
-    index.set("events", events);
+    if (!this.appendEvents)
+      index.set(
+        "events",
+        new Map(
+          state.events.map((item) => [String(item.sequence), payloadFor(item)]),
+        ),
+      );
     index.set(
       "idempotency",
       new Map(
@@ -735,28 +726,34 @@ export class StateStore {
       if (!next.has(key)) remove.run(collection, key);
   }
 
-  #syncEvents(values, previous) {
-    const priorLastKey = previous.size
-      ? String(this.lastEventSequence || [...previous.keys()].at(-1))
-      : null;
-    const priorBoundary =
-      previous.size && (values?.length ?? 0) >= previous.size
-        ? values?.[previous.size - 1]
-        : null;
-    const appendOnly = Boolean(
-      priorBoundary &&
-      priorLastKey &&
-      String(idFor("events", priorBoundary)) === String(priorLastKey) &&
-      previous.get(String(priorLastKey)) === payloadFor(priorBoundary),
+  #appendEvents(values) {
+    if (!values.length) return;
+    const insert = this.database.prepare(
+      "INSERT INTO p10_events(sequence,id,project_id,event_type,payload,created_at) VALUES(?,?,?,?,?,?)",
     );
-    const next = appendOnly ? new Map(previous) : new Map();
+    let last = this.lastEventSequence;
+    for (const event of values) {
+      const sequence = Number(event.sequence);
+      if (!Number.isSafeInteger(sequence) || sequence <= last)
+        throw Error("EVENT_SEQUENCE_INVALID");
+      insert.run(
+        sequence,
+        String(event.id ?? "event-" + sequence),
+        event.projectId ?? null,
+        event.type ?? null,
+        payloadFor(event),
+        event.createdAt ?? event.timestamp ?? new Date().toISOString(),
+      );
+      last = sequence;
+    }
+  }
+
+  #syncEvents(values, previous) {
+    const next = new Map();
     const upsert = this.database.prepare(
       "INSERT INTO p10_events(sequence,id,project_id,event_type,payload,created_at) VALUES(?,?,?,?,?,?) ON CONFLICT(sequence) DO UPDATE SET id=excluded.id,project_id=excluded.project_id,event_type=excluded.event_type,payload=excluded.payload,created_at=excluded.created_at",
     );
-    const candidates = appendOnly
-      ? (values ?? []).slice(previous.size)
-      : (values ?? []);
-    for (const item of candidates) {
+    for (const item of values) {
       const sequence = Number(item.sequence);
       if (!Number.isSafeInteger(sequence) || sequence <= 0) continue;
       const payload = payloadFor(item);

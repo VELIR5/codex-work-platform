@@ -14,7 +14,13 @@ export function statusForError(code) {
   if (code === "REQUEST_BODY_TOO_LARGE") return 413;
   if (code === "REQUEST_URL_TOO_LONG") return 414;
   if (code === "REQUEST_CONCURRENCY_LIMIT") return 429;
-  if (code === "REQUEST_BODY_OBJECT_REQUIRED") return 400;
+  if (
+    code === "REQUEST_BODY_OBJECT_REQUIRED" ||
+    code === "IDEMPOTENCY_KEY_TOO_LONG"
+  )
+    return 400;
+  if (code === "RUN_NOT_TERMINAL" || code === "RUN_APPROVAL_REQUIRED")
+    return 409;
   if (code === "REQUEST_TIMEOUT") return 504;
   if (
     code === "COMPAT_RESPONSE_INVALID" ||

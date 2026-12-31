@@ -1,6 +1,13 @@
 # Codex Work Platform 发布交接
 
-## v1.2.0
+## v1.2.1
+
+- [下载与校验](https://github.com/VELIR5/codex-work-platform/releases/tag/v1.2.1) · [变更记录](CHANGELOG.md) · [个人版升级](docs/user-guide.md#installed-lifecycle-commands)
+- 企业试点请选 `managed.zip`，按[部署指南](docs/managed.zh-CN.md)停服、备份、校验新包并检查原数据。可以直接读取 v1.2.0 数据。若提示任务或身份与审计不一致，请保留原件和独立回执并核对恢复点。
+- 新增服务端空闲过期、组合筛选、独立回执、离线试点统计和文本补丁复验。审计员可按申请提交日期核对验收结果。个人版新增 Linux 安装入口，修复重启调度与重复请求问题。
+- 全新实体机、企业模型账号、系统权限与网络边界需按[客户验收清单](docs/acceptance.md)单独核实。演示使用合成数据，未经客户授权不得接入真实项目。
+
+## v1.2.0 历史记录
 
 企业单机交接请使用独立的 `managed.zip` 和[受管版部署指南](docs/managed.zh-CN.md)。
 该版本使用新目录和独立数据库，保留原版安装路径与历史数据。

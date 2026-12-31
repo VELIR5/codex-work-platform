@@ -1,11 +1,34 @@
-import { sanitizeSummary } from "./codex-adapter.mjs";
+import {
+  sanitizeSummary,
+  signedInWithChatGpt,
+  tokenUsage,
+  accountEnvironment,
+} from "./codex-adapter.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { CodexAppServerClient } from "./codex-app-server.mjs";
+import {
+  CodexAppServerClient,
+  appServerSpawnSpec,
+} from "./codex-app-server.mjs";
 
 const now = () => new Date().toISOString();
+// Thread totals are cumulative. An inherited thread with no reliable baseline
+// can only provide a lower bound for the current run.
+export function usageSince(total, last, baseline) {
+  const current = tokenUsage(total);
+  if (current && baseline) {
+    const delta = {};
+    for (const field of Object.keys(current))
+      if (Number.isSafeInteger(baseline[field]))
+        delta[field] = current[field] - baseline[field];
+    const usage = tokenUsage(delta);
+    if (usage) return usage;
+  }
+  const recent = tokenUsage(last);
+  return recent ? { ...recent, partial: true } : null;
+}
 const safeText = (value, limit = 1600) => {
   const text = String(value ?? "");
   return text.length > limit ? `${text.slice(0, limit)}…` : text;
@@ -74,19 +97,15 @@ function capture(command, args, options = {}) {
         stdout: "",
         stderr: "CODEX_COMMAND_UNSAFE",
       });
-    const useShell =
-      process.platform === "win32" &&
-      !(
-        path.isAbsolute(String(command)) &&
-        !/\.(cmd|bat)$/i.test(String(command))
-      );
     let child;
     try {
-      child = spawn(command, args, {
+      const spec = appServerSpawnSpec(command, args);
+      child = spawn(spec.command, spec.args, {
         cwd: options.cwd,
         env: options.env ?? process.env,
         windowsHide: true,
-        shell: useShell,
+        shell: false,
+        windowsVerbatimArguments: spec.windowsVerbatimArguments,
         stdio: ["ignore", "pipe", "pipe"],
       });
     } catch (error) {
@@ -105,10 +124,12 @@ function capture(command, args, options = {}) {
       finish({ code: null, stdout, stderr, timedOut: true });
     }, options.timeoutMs ?? 10_000);
     child.stdout.on("data", (chunk) => {
-      stdout += chunk.toString();
+      if (stdout.length < 65536)
+        stdout += chunk.toString().slice(0, 65536 - stdout.length);
     });
     child.stderr.on("data", (chunk) => {
-      stderr += chunk.toString();
+      if (stderr.length < 65536)
+        stderr += chunk.toString().slice(0, 65536 - stderr.length);
     });
     child.once("error", (error) => {
       clearTimeout(timer);
@@ -148,11 +169,8 @@ export class CodexAppServerAdapter {
       ? options.commandPrefix
       : [];
     this.env = { ...(options.env ?? process.env) };
-    if (options.requireChatGptAuth === true) {
-      delete this.env.OPENAI_API_KEY;
-      delete this.env.CODEX_API_KEY;
-      delete this.env.OPENAI_BASE_URL;
-    }
+    if (options.requireChatGptAuth === true)
+      this.env = accountEnvironment(this.env);
     this.allowedRoots = (
       options.allowedRoots?.length ? options.allowedRoots : [process.cwd()]
     ).map(resolveExistingPath);
@@ -176,7 +194,7 @@ export class CodexAppServerAdapter {
 
   #hasActiveTasks() {
     return [...this.tasks.values()].some((task) =>
-      ["CREATED", "RUNNING"].includes(task.state),
+      ["STARTING", "RUNNING"].includes(task.state),
     );
   }
 
@@ -196,25 +214,43 @@ export class CodexAppServerAdapter {
   async #ensureClient() {
     if (this.starting) return this.starting;
     if (this.client) return this.client;
-    this.client = new CodexAppServerClient({
+    const client = new CodexAppServerClient({
       command: this.command,
       commandPrefix: this.commandPrefix,
       env: this.env,
       cwd: this.allowedRoots[0],
       onNotification: (message) => this.#notification(message),
+      onDisconnect: () => {
+        if (this.client !== client) return;
+        this.client = null;
+        this.lastProbe = null;
+        for (const task of this.threadTasks.values()) {
+          if (task.state !== "RUNNING") continue;
+          task.state = "FAILED";
+          task.updatedAt = now();
+          task.callbacks?.onExit?.({
+            state: "FAILED",
+            code: 1,
+            threadId: task.threadId,
+            error: "CODEX_APP_SERVER_DISCONNECTED",
+          });
+        }
+      },
       onServerRequest: async (message) => this.#approval(message),
     });
     try {
-      this.starting = this.client.start();
+      this.client = client;
+      this.starting = client.start();
       await this.starting;
     } catch (error) {
-      await this.client.close().catch(() => null);
-      this.client = null;
+      await client.close().catch(() => null);
+      if (this.client === client) this.client = null;
       throw error;
     } finally {
       this.starting = null;
     }
-    return this.client;
+    if (this.client !== client) throw Error("CODEX_APP_SERVER_DISCONNECTED");
+    return client;
   }
 
   async #approval(message) {
@@ -234,7 +270,9 @@ export class CodexAppServerAdapter {
     const threadId =
       params.threadId ?? params.thread?.id ?? params.turn?.threadId;
     const task = threadId ? this.threadTasks.get(threadId) : null;
-    if (!task) return;
+    if (!task || !["STARTING", "RUNNING"].includes(task.state)) return;
+    const incomingTurn = params.turn?.id ?? params.turnId;
+    if (incomingTurn && task.turnId && incomingTurn !== task.turnId) return;
     const method = message.method;
     if (method === "turn/started") {
       task.turnId = params.turn?.id ?? task.turnId;
@@ -248,21 +286,36 @@ export class CodexAppServerAdapter {
       });
       return;
     }
+    if (method === "thread/tokenUsage/updated") {
+      if (!incomingTurn || !task.turnId || incomingTurn !== task.turnId) return;
+      task.threadUsage = tokenUsage(params.tokenUsage?.total);
+      task.usage = usageSince(
+        task.threadUsage,
+        params.tokenUsage?.last,
+        task.usageBaseline,
+      );
+      return;
+    }
     if (method === "turn/completed") {
       const completed = params.turn?.status === "completed";
       task.state = completed ? "COMPLETED" : "FAILED";
       task.progress = completed ? 95 : task.progress;
       task.phase = "finalizing";
       task.callbacks?.onEvent?.({
-        type: "turn.completed",
+        type: completed ? "turn.completed" : "turn.failed",
         threadId,
         turnId: params.turn?.id ?? task.turnId,
-        summary: params.turn?.status ?? "completed",
-        usage: params.turn?.usage ?? null,
+        summary: params.turn?.status ?? "unknown",
+        usage: tokenUsage(params.turn?.usage) ?? task.usage ?? null,
       });
       task.callbacks?.onExit?.({
         state: completed ? "COMPLETED" : "FAILED",
         code: completed ? 0 : 1,
+        error: completed
+          ? null
+          : sanitizeSummary(
+              params.turn?.error?.message ?? "CODEX_APP_SERVER_TURN_FAILED",
+            ),
         threadId,
       });
       void this.#closeIfIdle();
@@ -357,7 +410,7 @@ export class CodexAppServerAdapter {
     const loginText = `${login.stdout}\n${login.stderr}`;
     const authenticated =
       login.code === 0 &&
-      (!this.requireChatGptAuth || /Logged in using ChatGPT/i.test(loginText));
+      (!this.requireChatGptAuth || signedInWithChatGpt(loginText));
     const result = {
       adapter: this.name,
       available: version.code === 0 && appServerAvailable,
@@ -379,7 +432,8 @@ export class CodexAppServerAdapter {
         terminate: true,
         network: this.allowWebSearch,
         appServer: true,
-        executionVerified: appServerAvailable && authenticated,
+        modelListAvailable: appServerAvailable,
+        executionVerified: null,
       },
     };
     this.lastProbe = result;
@@ -435,8 +489,39 @@ export class CodexAppServerAdapter {
       typeof taskRef === "string" ? taskRef : taskRef.id,
     );
     if (!task) throw Error("ADAPTER_TASK_NOT_FOUND");
+    if (!["CREATED", "PAUSED"].includes(task.state))
+      throw Error("ADAPTER_TASK_NOT_DISPATCHABLE");
+    task.state = "STARTING";
+    task.turnId = null;
+    try {
+      await this.#checkAccount();
+      return await this.#startTurn(task, callbacks);
+    } catch (error) {
+      task.state = "FAILED";
+      if (this.threadTasks.get(task.threadId) === task)
+        this.threadTasks.delete(task.threadId);
+      await this.#closeIfIdle();
+      throw error;
+    }
+  }
+
+  async #checkAccount() {
+    if (!this.requireChatGptAuth) return;
+    const login = await capture(
+      this.command,
+      [...this.commandPrefix, "login", "status"],
+      { env: this.env },
+    );
+    if (
+      login.code !== 0 ||
+      !signedInWithChatGpt(login.stdout + "\n" + login.stderr)
+    )
+      throw Error("CODEX_CHATGPT_LOGIN_REQUIRED");
+  }
+  async #startTurn(task, callbacks) {
     task.callbacks = callbacks;
     const client = await this.#ensureClient();
+    const inherited = Boolean(task.threadId);
     const threadResponse = task.threadId
       ? await client.resumeThread(task.threadId, {
           cwd: task.cwd,
@@ -453,6 +538,25 @@ export class CodexAppServerAdapter {
     task.threadId =
       threadResponse.thread?.id ?? threadResponse.id ?? task.threadId;
     if (!task.threadId) throw Error("CODEX_APP_SERVER_THREAD_ID_MISSING");
+    const previous = this.threadTasks.get(task.threadId);
+    if (!inherited)
+      task.usageBaseline = {
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedInputTokens: 0,
+        reasoningOutputTokens: 0,
+      };
+    else if (previous !== task)
+      task.usageBaseline =
+        previous?.state === "COMPLETED" ? previous.threadUsage : null;
+    task.threadUsage = null;
+    task.usage = null;
+    if (
+      previous &&
+      previous !== task &&
+      ["RUNNING", "STARTING"].includes(previous.state)
+    )
+      throw Error("CONVERSATION_ALREADY_RUNNING");
     this.threadTasks.set(task.threadId, task);
     const turn = await client.startTurn(task.threadId, task.prompt, {
       cwd: task.cwd,
@@ -461,7 +565,8 @@ export class CodexAppServerAdapter {
       approvalPolicy: task.approvalPolicy,
       sandboxPolicy: { type: sandboxPolicyType(task.sandbox) },
     });
-    task.turnId = turn.turn?.id ?? turn.id ?? null;
+    task.turnId = turn.turn?.id ?? turn.id ?? task.turnId;
+    if (task.state !== "STARTING") return publicTask(task);
     task.state = "RUNNING";
     task.phase = "planning";
     task.progress = Math.max(task.progress, 5);
@@ -575,8 +680,13 @@ export class CodexAppServerAdapter {
     );
     if (!this.allowedRoots.some((root) => within(followupCwd, root)))
       throw Error("CODEX_WORKSPACE_OUTSIDE_ALLOWED_ROOT");
+    await this.#checkAccount();
     const client = await this.#ensureClient();
-    if (["CREATED", "RUNNING"].includes(this.threadTasks.get(threadId)?.state))
+    if (
+      ["CREATED", "STARTING", "RUNNING"].includes(
+        this.threadTasks.get(threadId)?.state,
+      )
+    )
       throw Error("CONVERSATION_ALREADY_RUNNING");
     const task = {
       id: `conversation:${threadId}`,

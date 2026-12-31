@@ -164,5 +164,57 @@ test("state store exposes a read-only diagnostic connection while a writer is ac
   assert.equal(reader.integrityCheck(), true);
   assert.throws(() => reader.save(state), /CONTROL_DB_READ_ONLY/);
   reader.close();
+  assert.throws(
+    () => new StateStore({ databasePath }).open(),
+    /CONTROL_DB_IN_USE/,
+  );
   writer.close();
+});
+
+test("append-only saves retain pending events on rollback and page committed history after restart", async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "cwp-append-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const databasePath = path.join(dir, "control.sqlite");
+  const legacyStatePath = path.join(dir, "legacy.json");
+  const options = { databasePath, legacyStatePath, appendEvents: true };
+  await writeFile(
+    legacyStatePath,
+    JSON.stringify({ events: [{ id: "old", sequence: 7, type: "OLD" }] }),
+  );
+  const store = new StateStore(options).open();
+  const state = store.load();
+  assert.equal(state.events.length, 0);
+  state.events.push(
+    { sequence: 8, id: "new", summary: "token=" + "example".repeat(5) },
+    { sequence: 9, id: "old" },
+  );
+  assert.throws(() => store.save(state), /CONTROL_DB_SAVE_FAILED/);
+  assert.equal(store.latestEventSequence(), 7);
+  assert.equal(state.events.length, 2);
+  state.events[1].id = "last";
+  store.save(state);
+  assert.equal(state.events.length, 0);
+  store.save(state);
+  assert.throws(
+    () => store.exportLegacy(state, path.join(dir, "partial.json")),
+    /FULL_SNAPSHOT_REQUIRED/,
+  );
+  store.close();
+  const reopened = new StateStore(options).open();
+  assert.deepEqual(reopened.load().events, []);
+  assert.equal(reopened.latestEventSequence(), 9);
+  const page = reopened.listEventsPage({ after: 7 });
+  assert.deepEqual(
+    page.events.map((e) => e.id),
+    ["new", "last"],
+  );
+  assert.match(page.events[0].summary, /REDACTED/);
+  reopened.close();
+  const full = new StateStore({ databasePath }).open();
+  const copy = full.load();
+  assert.equal(copy.events.length, 3);
+  copy.events[0].type = "UPDATED";
+  full.save(copy);
+  assert.equal(full.load().events[0].type, "UPDATED");
+  full.close();
 });

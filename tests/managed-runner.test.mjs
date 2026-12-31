@@ -39,6 +39,10 @@ test("managed CLI uses approved account constraints, passes the prompt on stdin 
 test("managed CLI rejects incomplete, malformed and unauthorized runs", async () => {
   for (const [mode, error] of [
     ["invalid", /CHATGPT_LOGIN_REQUIRED/],
+    ["negative", /CHATGPT_LOGIN_REQUIRED/],
+    ["next", /CLI_INCOMPLETE/],
+    ["nonzero", /CLI_EXIT_FAILED/],
+    ["failed", /CLI_INCOMPLETE/],
     ["malformed", /CLI_PROTOCOL_INVALID/],
     ["incomplete", /CLI_INCOMPLETE/],
   ]) {

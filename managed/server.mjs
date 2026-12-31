@@ -1,26 +1,31 @@
 import http from "node:http";
 import fs from "node:fs";
-import { randomBytes } from "node:crypto";
+import { randomBytes, createHash } from "node:crypto";
 import { once } from "node:events";
 import { PRODUCT_VERSION } from "../version.mjs";
 import { readJsonBody, sendJson, queryInteger } from "../server/http.mjs";
 import { authenticate, expireJobs, transaction } from "./store.mjs";
 import { anonymous, keysOnly, requireCondition, system } from "./policy.mjs";
-import { jobService } from "./jobs.mjs";
+import { jobService, startsToday } from "./jobs.mjs";
 import { managedRunner } from "./runner.mjs";
-import { auditPage, verifyLedger, sha256 } from "./audit.mjs";
+import { auditPage, sha256 } from "./audit.mjs";
+import { verifyDatabase } from "./evidence.mjs";
+import { auditNames } from "./web/audit-labels.mjs";
+import { checkDates, pilotReport } from "./report.mjs";
 
 const assets = new Map([
   ["/", ["index.html", "text/html"]],
   ["/app.js", ["app.js", "text/javascript"]],
+  ["/audit-labels.mjs", ["audit-labels.mjs", "text/javascript"]],
   ["/styles.css", ["styles.css", "text/css"]],
 ]);
-function identity(req, sessions) {
+const idleMs = 5 * 60_000;
+function identity(req, sessions, now) {
   const auth = String(req.headers.authorization || "");
   const key = auth.startsWith("Bearer ") ? sha256(auth.slice(7)) : "";
   const session = sessions.get(key);
   requireCondition(
-    session && session.expires > Date.now(),
+    session && session.expires > now && session.idleUntil > now,
     "SIGN_IN_REQUIRED",
     401,
   );
@@ -31,22 +36,60 @@ function permit(actor, ...roles) {
 }
 function page(db, url) {
   const stage = url.searchParams.get("stage") || "";
-  const offset = queryInteger(url.searchParams.get("offset"), 0, 0, 10000000);
-  const query = " FROM jobs WHERE (?='' OR stage=?)";
+  const project = url.searchParams.get("project") || "";
+  const search = (url.searchParams.get("q") || "").trim();
+  requireCondition(
+    project.length <= 36 && search.length <= 120 && stage.length <= 32,
+    "FILTER_INVALID",
+  );
+  const requested = queryInteger(
+    url.searchParams.get("offset"),
+    0,
+    0,
+    10000000,
+  );
+  const criteria = [];
+  const args = [];
+  if (project) {
+    criteria.push("project=?");
+    args.push(project);
+  }
+  if (search) {
+    criteria.push(
+      "(instr(lower(json_extract(request,'$.input.title')),lower(?)) > 0 OR instr(lower(author),lower(?)) > 0 OR instr(id,lower(?)) > 0)",
+    );
+    args.push(search, search, search);
+  }
+  const base =
+    " FROM jobs" + (criteria.length ? " WHERE " + criteria.join(" AND ") : "");
+  const counts = Object.fromEntries(
+    db
+      .prepare("SELECT stage,COUNT(*) AS n" + base + " GROUP BY stage")
+      .all(...args)
+      .map((row) => [row.stage, row.n]),
+  );
+  const total = stage
+    ? Object.hasOwn(counts, stage)
+      ? counts[stage]
+      : 0
+    : Object.values(counts).reduce((sum, n) => sum + n, 0);
+  const offset = Math.min(
+    requested,
+    Math.max(0, Math.floor((total - 1) / 30) * 30),
+  );
+  if (stage) {
+    criteria.push("stage=?");
+    args.push(stage);
+  }
+  const query =
+    " FROM jobs" + (criteria.length ? " WHERE " + criteria.join(" AND ") : "");
   const jobs = db
     .prepare(
       "SELECT id,project,author,stage,revision,updated,expires,proposed,started,error,json_extract(request,'$.input.title') AS title,json_extract(request,'$.input.mode') AS mode" +
         query +
         " ORDER BY proposed DESC,rowid DESC LIMIT 30 OFFSET ?",
     )
-    .all(stage, stage, offset);
-  const total = db.prepare("SELECT COUNT(*) AS n" + query).get(stage, stage).n;
-  const counts = Object.fromEntries(
-    db
-      .prepare("SELECT stage,COUNT(*) AS n FROM jobs GROUP BY stage")
-      .all()
-      .map((row) => [row.stage, row.n]),
-  );
+    .all(...args, offset);
   return {
     jobs,
     total,
@@ -56,18 +99,89 @@ function page(db, url) {
   };
 }
 
-async function streamLedger(store, res, actor) {
-  const { db, log, instance } = store;
+function auditEntries(db, url) {
+  const param = (name) => (url.searchParams.get(name) || "").trim();
+  const before = queryInteger(
+    param("before"),
+    Number.MAX_SAFE_INTEGER,
+    1,
+    Number.MAX_SAFE_INTEGER,
+  );
+  const filter = param("filter"),
+    action = param("action"),
+    from = param("from"),
+    to = param("to");
+  checkDates(from, to);
+  requireCondition(
+    filter.length <= 80 && action.length <= 64,
+    "FILTER_INVALID",
+  );
+  const criteria = ["sequence<?"],
+    args = [before];
+  if (action) {
+    criteria.push("json_extract(payload,'$.action')=?");
+    args.push(action);
+  }
+  if (from) {
+    criteria.push("json_extract(payload,'$.time')>=?");
+    args.push(from);
+  }
+  if (to) {
+    criteria.push("json_extract(payload,'$.time')<=?");
+    args.push(to + "T23:59:59.999Z");
+  }
+  if (filter) {
+    const names = Object.keys(auditNames).filter(
+      (key) =>
+        auditNames[key].includes(filter) ||
+        key.replaceAll("_", " ").toLowerCase().includes(filter.toLowerCase()),
+    );
+    const matches = ["instr(lower(payload),lower(?))>0"];
+    args.push(filter);
+    if (names.length) {
+      matches.push(
+        "json_extract(payload,'$.action') IN (" +
+          names.map(() => "?").join(",") +
+          ")",
+      );
+      args.push(...names);
+    }
+    criteria.push("(" + matches.join(" OR ") + ")");
+  }
+  const entries = db
+    .prepare(
+      "SELECT payload FROM audit WHERE " +
+        criteria.join(" AND ") +
+        " ORDER BY sequence DESC LIMIT 51",
+    )
+    .all(...args);
+  const head = db
+    .prepare("SELECT sequence,hash FROM audit ORDER BY sequence DESC LIMIT 1")
+    .get();
+  return {
+    events: entries.slice(0, 50).map((record) => JSON.parse(record.payload)),
+    more: entries.length > 50,
+    head,
+  };
+}
+
+async function streamLedger(store, res, actor, authorized) {
+  const { db, log } = store;
   log(actor, "AUDIT_EXPORTED", "ledger", "requested");
-  const receipt = verifyLedger(db, instance);
+  const hash = createHash("sha256");
+  const { receipt } = verifyDatabase(db, (row) =>
+    hash.update(JSON.stringify(row) + "\n"),
+  );
   res.writeHead(200, {
     "content-type": "application/x-ndjson",
     "content-disposition": 'attachment; filename="workbench-audit.ndjson"',
     "x-audit-head": receipt.hash,
     "x-audit-count": String(receipt.sequence),
+    "x-audit-sha256": hash.digest("hex"),
   });
   let cursor = 0;
   while (cursor < receipt.sequence && !res.destroyed) {
+    if (!authorized()) return res.destroy();
     const rows = auditPage(
       db,
       cursor,
@@ -90,23 +204,31 @@ async function streamLedger(store, res, actor) {
   res.end();
 }
 
-export function managedServer(store, runner = managedRunner()) {
+export function managedServer(
+  store,
+  runner = managedRunner(),
+  clock = Date.now,
+) {
   const { db, log, policy, instance, root } = store;
   const jobs = jobService(store, runner);
   jobs.recover();
   const sessions = new Map();
   let failures = 0,
-    windowStart = Date.now(),
+    windowStart = clock(),
     checking = false,
     closing = false;
-  const sweep = () => {
+  const sweepSession = () => {
     for (const [key, session] of sessions)
-      if (session.expires <= Date.now()) {
+      if (Math.min(session.expires, session.idleUntil) <= clock()) {
         sessions.delete(key);
         log(session.actor, "SESSION_EXPIRED", "service", "expired");
       }
-    transaction(db, () => expireJobs(store));
   };
+  const currentSession = (req) => {
+    sweepSession();
+    return identity(req, sessions, clock());
+  };
+  const sweepJobs = () => transaction(db, () => expireJobs(store));
   const server = http.createServer(async (req, res) => {
     let actor = anonymous;
     res.setHeader("cache-control", "no-store");
@@ -153,13 +275,15 @@ export function managedServer(store, runner = managedRunner()) {
           415,
         );
       if (!get && route === "/api/session") {
-        if (Date.now() - windowStart > 60000) {
-          windowStart = Date.now();
+        const input = await readJsonBody(req, { maxBytes: 1024 });
+        requireCondition(!closing, "STOPPING", 503);
+        if (clock() - windowStart >= 60000) {
+          windowStart = clock();
           failures = 0;
         }
         requireCondition(failures < 12, "LOGIN_THROTTLED", 429);
-        const input = await readJsonBody(req, { maxBytes: 1024 });
-        sweep();
+        sweepSession();
+        keysOnly(input, ["id", "key"]);
         const principal = authenticate(store, input.id, input.key);
         if (!principal) {
           failures++;
@@ -171,19 +295,30 @@ export function managedServer(store, runner = managedRunner()) {
         sessions.clear();
         const token = randomBytes(32).toString("base64url");
         const key = sha256(token);
-        const expires = Date.now() + policy.sessionMinutes * 60000;
+        const expires = clock() + policy.sessionMinutes * 60000;
         log(actor, "SESSION_OPENED", "service", "ok");
-        sessions.set(key, { actor, key, expires });
+        sessions.set(key, { actor, key, expires, idleUntil: clock() + idleMs });
         return ok({
           actor,
           token,
+          idleMs,
           expires,
           version: PRODUCT_VERSION,
           instance,
         });
       }
-      const session = identity(req, sessions);
+      const session = currentSession(req);
       actor = session.actor;
+      if (!get && route === "/api/session/activity") {
+        keysOnly(await readJsonBody(req, { maxBytes: 128 }), []);
+        requireCondition(
+          currentSession(req) === session,
+          "SIGN_IN_REQUIRED",
+          401,
+        );
+        session.idleUntil = clock() + idleMs;
+        return ok({ idleUntil: Math.min(session.expires, session.idleUntil) });
+      }
       if (!get && route === "/api/logout") {
         sessions.delete(session.key);
         log(actor, "SESSION_CLOSED", "service", "ok");
@@ -191,9 +326,7 @@ export function managedServer(store, runner = managedRunner()) {
       }
       if (get && route === "/api/policy") {
         const { workspaceId, ...safe } = policy;
-        const today = db
-          .prepare("SELECT count(*) AS n FROM jobs WHERE started>=?")
-          .get(new Date().toISOString().slice(0, 10)).n;
+        const today = startsToday(db);
         return ok({
           policy: safe,
           bound: Boolean(workspaceId),
@@ -207,40 +340,42 @@ export function managedServer(store, runner = managedRunner()) {
       }
       if (get && route === "/api/audit") {
         permit(actor, "auditor", "reviewer");
-        const before = queryInteger(
-          url.searchParams.get("before"),
-          Number.MAX_SAFE_INTEGER,
-          1,
-          Number.MAX_SAFE_INTEGER,
-        );
-        const filter = url.searchParams.get("filter") || "";
-        requireCondition(filter.length <= 80, "FILTER_INVALID");
-        const entries = db
-          .prepare(
-            "SELECT payload FROM audit WHERE sequence<? AND instr(lower(payload),lower(?))>0 ORDER BY sequence DESC LIMIT 51",
-          )
-          .all(before, filter);
-        const head = db
-          .prepare(
-            "SELECT sequence,hash FROM audit ORDER BY sequence DESC LIMIT 1",
-          )
-          .get();
-        return ok({
-          events: entries.slice(0, 50).map((row) => JSON.parse(row.payload)),
-          more: entries.length > 50,
-          head,
-        });
+        sweepJobs();
+        return ok(auditEntries(db, url));
       }
       if (get && route === "/api/audit/export") {
         permit(actor, "auditor");
-        return await streamLedger(store, res, actor);
+        sweepJobs();
+        return await streamLedger(
+          store,
+          res,
+          actor,
+          () =>
+            sessions.get(session.key) === session &&
+            clock() < Math.min(session.expires, session.idleUntil),
+        );
+      }
+      if (get && route === "/api/audit/report") {
+        permit(actor, "auditor");
+        sweepJobs();
+        const report = pilotReport(
+          url.searchParams.get("from") || "",
+          url.searchParams.get("to") || "",
+        );
+        const { receipt } = verifyDatabase(db, report.visit);
+        requireCondition(
+          currentSession(req) === session,
+          "SIGN_IN_REQUIRED",
+          401,
+        );
+        return ok({ report: report.summary(receipt) });
       }
       if (!get && route === "/api/audit/verify") {
         permit(actor, "auditor", "reviewer");
-        return ok({ receipt: verifyLedger(db, instance) });
+        return ok({ receipt: verifyDatabase(db).receipt });
       }
       permit(actor, "operator", "reviewer");
-      sweep();
+      if (get) sweepJobs();
       if (get && route === "/api/jobs") return ok(page(db, url));
       const match = route.match(
         /^\/api\/jobs\/([a-f0-9-]{36})(?:\/(decision|start|cancel|patch))?$/,
@@ -280,11 +415,11 @@ export function managedServer(store, runner = managedRunner()) {
       requireCondition(!get, "NOT_FOUND", 404);
       const input = await readJsonBody(req, { maxBytes: 100000 });
       requireCondition(
-        !closing && identity(req, sessions) === session,
+        !closing && currentSession(req) === session,
         "SIGN_IN_REQUIRED",
         401,
       );
-      sweep();
+      sweepJobs();
       if (match && match[2] === "decision") {
         permit(actor, "reviewer");
         return ok(jobs.decide(actor, match[1], input));
@@ -296,6 +431,11 @@ export function managedServer(store, runner = managedRunner()) {
         checking = true;
         try {
           const result = await runner.check(root);
+          requireCondition(
+            !closing && currentSession(req) === session,
+            "SIGN_IN_REQUIRED",
+            401,
+          );
           log(actor, "CLI_CHECKED", "service", "ok");
           return ok(result);
         } finally {
@@ -321,12 +461,16 @@ export function managedServer(store, runner = managedRunner()) {
       }
       const code =
         error.publicCode ||
-        (error instanceof SyntaxError ||
-        error.message === "REQUEST_BODY_OBJECT_REQUIRED"
-          ? "JSON_INVALID"
-          : error.message === "REQUEST_BODY_TOO_LARGE"
-            ? "BODY_TOO_LARGE"
-            : "SERVICE_ERROR");
+        (["AUDIT_CHAIN_INVALID", "AUDIT_INSTANCE_MISMATCH"].includes(
+          error.message,
+        )
+          ? "AUDIT_CHAIN_INVALID"
+          : error instanceof SyntaxError ||
+              error.message === "REQUEST_BODY_OBJECT_REQUIRED"
+            ? "JSON_INVALID"
+            : error.message === "REQUEST_BODY_TOO_LARGE"
+              ? "BODY_TOO_LARGE"
+              : "SERVICE_ERROR");
       const status =
         error.status ||
         (code === "JSON_INVALID" ? 400 : code === "BODY_TOO_LARGE" ? 413 : 503);
@@ -346,7 +490,12 @@ export function managedServer(store, runner = managedRunner()) {
     async listen(port = 0) {
       server.listen(port, "127.0.0.1");
       await once(server, "listening");
-      log(system, "SERVICE_STARTED", "service", "ok");
+      try {
+        log(system, "SERVICE_STARTED", "service", "ok");
+      } catch (error) {
+        server.close();
+        throw error;
+      }
       return "http://127.0.0.1:" + server.address().port;
     },
     async close() {

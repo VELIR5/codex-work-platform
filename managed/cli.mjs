@@ -12,8 +12,9 @@ import {
   retention,
   packageRoot,
 } from "./store.mjs";
-import { verifyLedger, verifyExport, verifyAnchor } from "./audit.mjs";
+import { verifyExport, verifyAnchor } from "./audit.mjs";
 import { managedServer } from "./server.mjs";
+import { pilotReport } from "./report.mjs";
 import { managedRunner } from "./runner.mjs";
 import { defaultPolicy, requireCondition, directory } from "./policy.mjs";
 import { backup, restore, checkBackup } from "./backup.mjs";
@@ -27,13 +28,14 @@ const usage = {
   revoke: "data id",
   users: "data",
   policy: "data [policy]",
-  doctor: "data",
+  doctor: "data [strict]",
   serve: "data [port]",
   backup: "data out",
   retention: "data days [confirm]",
   "verify-backup": "file sha256",
   restore: "file sha256 data",
-  "verify-audit": "file sha256",
+  "verify-audit": "file [sha256] [receipt]",
+  report: "file receipt [from] [to]",
   "verify-anchor": "data sequence sha256",
   "recover-lock": "data",
 };
@@ -73,8 +75,27 @@ async function main([command, ...argv]) {
   if (!command || command === "--help")
     return { version: PRODUCT_VERSION, commands: usage };
   const args = parse(command, argv);
-  if (command === "verify-audit")
-    return await verifyExport(args.file, args.sha256);
+  if (command === "verify-audit" || command === "report") {
+    requireCondition(
+      Boolean(args.receipt) !== Boolean(args.sha256),
+      "AUDIT_RECEIPT_REQUIRED",
+    );
+    if (!args.receipt) return await verifyExport(args.file, args.sha256);
+    const stat = fs.lstatSync(args.receipt);
+    requireCondition(
+      stat.isFile() && stat.size <= 4096,
+      "AUDIT_RECEIPT_INVALID",
+    );
+    const expected = readPolicy(args.receipt);
+    requireCondition(
+      expected && typeof expected === "object",
+      "AUDIT_RECEIPT_INVALID",
+    );
+    const report =
+      command === "report" ? pilotReport(args.from, args.to) : null;
+    const verified = await verifyExport(args.file, expected, report?.visit);
+    return report ? report.summary(verified) : verified;
+  }
   if (command === "verify-backup") {
     const { receipt, sha256 } = checkBackup(args.file, args.sha256);
     return { receipt, sha256 };
@@ -109,12 +130,12 @@ async function main([command, ...argv]) {
   let store;
   try {
     store = openStore(data);
-    const { db, root, instance, policy } = store;
+    const { db, root, receipt, policy } = store;
     switch (command) {
       case "verify-anchor":
         return {
           anchor: verifyAnchor(db, args.sequence, args.sha256),
-          current: verifyLedger(db, instance),
+          current: receipt,
         };
       case "issue":
         return issue(store, args.id, args.role, absolute(args.out));
@@ -135,7 +156,10 @@ async function main([command, ...argv]) {
       case "retention":
         return retention(store, Number(args.days), args.confirm);
       case "doctor": {
-        const receipt = verifyLedger(db, instance);
+        requireCondition(
+          !args.strict || args.strict === "true",
+          "ARGUMENT_INVALID",
+        );
         const integrity = db
           .prepare("PRAGMA integrity_check")
           .get().integrity_check;
@@ -164,6 +188,7 @@ async function main([command, ...argv]) {
           }).status === 0;
         const preflight =
           integrity === "ok" && git && configured && cli.authenticated;
+        if (args.strict && !preflight) process.exitCode = 1;
         return {
           version: PRODUCT_VERSION,
           receipt,
@@ -205,7 +230,7 @@ async function main([command, ...argv]) {
   }
 }
 main(process.argv.slice(2))
-  .then((result) => print({ ok: true, result }))
+  .then((result) => print({ ok: !process.exitCode, result }))
   .catch((error) => {
     const code =
       error.publicCode ||

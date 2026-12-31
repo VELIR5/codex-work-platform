@@ -41,12 +41,24 @@ test("path safety resolves existing prefixes and blocks sensitive home data", as
     true,
   );
   assert.equal(sensitiveDirectory(candidate, { home }), false);
+  for (const name of [
+    "",
+    ".ssh",
+    ".aws",
+    ".gnupg",
+    ".azure",
+    ".docker",
+    ".kube",
+  ])
+    assert.ok(sensitiveDirectory(path.join(home, name), { home }));
 });
 
 test("project directory names are portable and bounded", () => {
   assert.equal(safeDirectoryName('  Demo: "Project"  '), "Demo- -Project-");
   assert.equal(safeDirectoryName("name. "), "name");
   assert.equal(safeDirectoryName("x".repeat(100)).length, 80);
+  assert.throws(() => safeDirectoryName("NUL.txt"), /DIRECTORY_NAME_INVALID/);
+  assert.equal(safeDirectoryName("a".repeat(79) + ".txt"), "a".repeat(79));
   assert.throws(
     () => safeDirectoryName(".."),
     /PROJECT_DIRECTORY_NAME_INVALID/,

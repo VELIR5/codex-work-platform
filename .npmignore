@@ -1,6 +1,8 @@
 output/
 *.key
 *.ndjson
+*.receipt.json
+audit-*.json
 managed.lock*
 managed-policy.json
 .local/

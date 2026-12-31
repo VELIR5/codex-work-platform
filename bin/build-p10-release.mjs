@@ -87,6 +87,7 @@ const mapping = [
   ["installer/install-windows.ps1", "install-windows.ps1"],
   ["installer/install-windows.cmd", "install-windows.cmd"],
   ["installer/install-macos.command", "install-macos.command"],
+  ["installer/install-macos.command", "install-linux.sh"],
   ["README.md", "README.md"],
   ["README.zh-CN.md", "README.zh-CN.md"],
   ["LICENSE", "LICENSE"],
@@ -122,6 +123,7 @@ const executable = new Set([
   "bin/platform-manager.mjs",
   "bin/workbench-supervisor.mjs",
   "install-macos.command",
+  "install-linux.sh",
 ]);
 const textExtensions = new Set([
   ".mjs",
@@ -231,7 +233,7 @@ export function buildPortableRelease(
       version: P10_VERSION,
       manifestSelf: "EXCLUDED_SELF_REFERENCE",
       portabilityRule:
-        "Text sources are normalized to LF; file bytes and SHA-256 are authoritative across Windows and macOS; executable is applied on POSIX installation.",
+        "Text sources use LF. File bytes and SHA-256 identify the release across Windows, Linux and macOS. POSIX installers apply executable flags.",
       treeSha256: recordsSha256(files),
       files,
     };

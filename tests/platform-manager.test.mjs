@@ -30,6 +30,7 @@ import {
   compareP10Versions,
   diagnosePlatform,
   findAvailablePortPair,
+  preflightPlatform,
   installPlatform,
   restorePlatform,
   restoreUninstall,
@@ -140,7 +141,7 @@ async function post(url, route, value, key) {
   return body;
 }
 
-test("Windows and macOS default layouts keep app, data and workspace separate", () => {
+test("Windows, Linux and macOS default layouts keep app, data and workspace separate", () => {
   const windows = defaultRoots(
     "win32",
     { LOCALAPPDATA: "C:\\Users\\tester\\AppData\\Local" },
@@ -166,6 +167,16 @@ test("Windows and macOS default layouts keep app, data and workspace separate", 
     "/Users/tester/Library/Application Support/CodexWorkPlatform",
   );
   assert.equal(mac.workspaceRoot, "/Users/tester/Documents/CodexWorkspace");
+  const linux = defaultRoots("linux", {}, "/home/tester");
+  assert.equal(
+    linux.installRoot,
+    "/home/tester/.local/share/codex-work-platform/app",
+  );
+  assert.equal(
+    linux.dataRoot,
+    "/home/tester/.local/share/codex-work-platform/data",
+  );
+  assert.equal(linux.workspaceRoot, "/home/tester/CodexWorkspace");
   assert.equal(compareP10Versions("1.2.0-dev.3", "1.2.0-dev.2"), 1);
   assert.equal(compareP10Versions("1.2.0", "1.2.0-rc.1"), 1);
   assert.equal(compareP10Versions("1.2.0-dev.1", "1.2.0-dev.1"), 0);
@@ -189,6 +200,39 @@ test("port selection moves to the next free pair when preferred ports are occupi
   });
   assert.notEqual(selected.compatPort, base);
   assert.notEqual(selected.webPort, base + 1);
+});
+
+test("preflight chooses free ports and runs a model check only when requested", async (t) => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "cwp-preflight-"));
+  const busy = http.createServer();
+  const old = process.env.FAKE_CODEX_MODE;
+  t.after(async () => {
+    if (old === undefined) delete process.env.FAKE_CODEX_MODE;
+    else process.env.FAKE_CODEX_MODE = old;
+    await new Promise((resolve) => busy.close(resolve));
+    await rm(tmp, { recursive: true, force: true, maxRetries: 4 });
+  });
+  await new Promise((resolve) => busy.listen(0, "127.0.0.1", resolve));
+  const options = {
+    releaseRoot: path.join(tmp, "release"),
+    installRoot: path.join(tmp, "install"),
+    dataRoot: path.join(tmp, "data"),
+    workspaceRoot: path.join(tmp, "workspace"),
+    codexCommand: await fakeCodex(tmp),
+    webPort: busy.address().port,
+    compatPort: busy.address().port === 19737 ? 19735 : 19737,
+  };
+  buildPortableRelease(options.releaseRoot);
+  process.env.FAKE_CODEX_MODE = "probe-failure";
+  const local = await preflightPlatform(options);
+  assert.equal(local.ready, true);
+  assert.equal(local.ports.adjusted, true);
+  assert.notEqual(local.ports.webPort, options.webPort);
+  assert.equal(local.codex.capabilities.executionVerified, null);
+  const online = await preflightPlatform({ ...options, verifyExecution: true });
+  assert.equal(online.ready, false);
+  assert.equal(online.codex.capabilities.executionVerified, false);
+  assert.equal(fs.existsSync(options.installRoot), false);
 });
 
 test("cross-platform installer contracts enable network and automatic approval policy", async () => {
@@ -330,18 +374,27 @@ test(
     );
     await chmod(wrapper, 0o755);
     buildPortableRelease(releaseRoot);
-    const child = spawn(path.join(releaseRoot, "install-macos.command"), [], {
-      cwd: releaseRoot,
-      env: {
-        ...process.env,
-        FAKE_CODEX_AUTH: "1",
-        CWP_CODEX_COMMAND: wrapper,
-        CWP_INSTALL_ROOT: installRoot,
-        CWP_DATA_ROOT: dataRoot,
-        CWP_WORKSPACE_ROOT: workspaceRoot,
+    const child = spawn(
+      path.join(
+        releaseRoot,
+        process.platform === "linux"
+          ? "install-linux.sh"
+          : "install-macos.command",
+      ),
+      [],
+      {
+        cwd: releaseRoot,
+        env: {
+          ...process.env,
+          FAKE_CODEX_AUTH: "1",
+          CWP_CODEX_COMMAND: wrapper,
+          CWP_INSTALL_ROOT: installRoot,
+          CWP_DATA_ROOT: dataRoot,
+          CWP_WORKSPACE_ROOT: workspaceRoot,
+        },
+        stdio: ["ignore", "pipe", "pipe"],
       },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    );
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk) => (stdout += chunk));

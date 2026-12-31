@@ -1,7 +1,11 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
 import readline from "node:readline";
-import { locateCodex, redactSecrets } from "../codex-adapter.mjs";
+import {
+  locateCodex,
+  redactSecrets,
+  signedInWithChatGpt,
+} from "../codex-adapter.mjs";
 import { requireCondition } from "./policy.mjs";
 
 export function runnerEnvironment(env) {
@@ -162,11 +166,7 @@ export function managedRunner({
       503,
     );
     const login = await check(["login", "status"]);
-    requireCondition(
-      /Logged in using ChatGPT/i.test(login),
-      "CHATGPT_LOGIN_REQUIRED",
-      503,
-    );
+    requireCondition(signedInWithChatGpt(login), "CHATGPT_LOGIN_REQUIRED", 503);
     const parsed = version.match(/codex-cli (\d+)\.(\d+)\.(\d+)/);
     requireCondition(
       parsed && (Number(parsed[1]) > 0 || Number(parsed[2]) >= 180),
@@ -211,20 +211,33 @@ export function managedRunner({
         timeout: job.minutes * 60000,
         input: job.prompt,
         onLine: (event) => {
+          if (!event || typeof event.type !== "string")
+            throw Error("CLI_PROTOCOL_INVALID");
+          if (event.type === "turn.started") {
+            complete = false;
+            answer = "";
+            usage = null;
+            truncated = false;
+          }
           if (event.type === "turn.failed") failed = true;
           if (
             event.type === "item.completed" &&
             event.item?.type === "agent_message"
           ) {
-            const text = redactSecrets(String(event.item.text || ""));
+            if (complete || typeof event.item.text !== "string")
+              throw Error("CLI_PROTOCOL_INVALID");
+            const text = redactSecrets(event.item.text);
             truncated = text.length > 32000;
             answer = text.slice(0, 32000);
           }
           if (event.type === "turn.completed") {
+            if (complete) throw Error("CLI_PROTOCOL_INVALID");
             complete = true;
             if (
               Number.isSafeInteger(event.usage?.input_tokens) &&
-              Number.isSafeInteger(event.usage?.output_tokens)
+              Number.isSafeInteger(event.usage?.output_tokens) &&
+              event.usage.input_tokens >= 0 &&
+              event.usage.output_tokens >= 0
             )
               usage = {
                 input: event.usage.input_tokens,

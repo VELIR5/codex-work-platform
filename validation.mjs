@@ -61,17 +61,7 @@ export function validateRunInput(input = {}) {
     ),
     action: enumValue(
       String(input.action ?? "RUN").toUpperCase(),
-      [
-        "RUN",
-        "FILE_WRITE",
-        "COMMAND",
-        "NETWORK",
-        "TERMINATE",
-        "RESUME",
-        "TAKEOVER",
-        "COMPLETE",
-        "EXPORT",
-      ],
+      ["RUN", "FILE_WRITE", "COMMAND", "NETWORK", "EXPORT"],
       "RUN_ACTION_INVALID",
       "RUN",
     ),

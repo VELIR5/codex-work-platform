@@ -3,7 +3,8 @@ import { randomUUID, randomBytes, timingSafeEqual } from "node:crypto";
 import path from "node:path";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
-import { audit, verifyLedger, sha256 } from "./audit.mjs";
+import { audit, sha256 } from "./audit.mjs";
+import { verifyDatabase } from "./evidence.mjs";
 import {
   admin,
   system,
@@ -102,23 +103,13 @@ export function openStore(data) {
       db.prepare("PRAGMA user_version").get().user_version === schemaVersion,
       "SCHEMA_INVALID",
     );
-    const {
-      instance,
-      root,
-      policy: raw,
-    } = db.prepare("SELECT * FROM meta WHERE id=1").get();
+    const { instance, root, policy, receipt } = verifyDatabase(db);
     requireCondition(
       validateRoots(home, root).workspace === root,
       "WORKSPACE_CHANGED",
     );
-    const policy = validatePolicy(JSON.parse(raw));
-    const receipt = verifyLedger(db, instance);
-    const policyRecord = db
-      .prepare("SELECT payload FROM audit WHERE sequence=?")
-      .get(receipt.sequence);
-    requireCondition(
-      JSON.parse(policyRecord.payload).policy === policy.hash,
-      "POLICY_HASH_INVALID",
+    db.exec(
+      "CREATE INDEX IF NOT EXISTS audit_resource ON audit(json_extract(payload,'$.resource')); CREATE INDEX IF NOT EXISTS audit_action_time ON audit(json_extract(payload,'$.action'), json_extract(payload,'$.time'));CREATE INDEX IF NOT EXISTS jobs_project ON jobs(project,proposed);CREATE INDEX IF NOT EXISTS jobs_proposed ON jobs(proposed)",
     );
     const log = (actor, action, target, decision, evidence = null) =>
       audit(
@@ -131,7 +122,7 @@ export function openStore(data) {
         policy.hash,
         evidence,
       );
-    return { db, instance, root, policy, log, home };
+    return { db, instance, root, policy, log, home, receipt };
   } catch (error) {
     db.close();
     throw error;
@@ -215,6 +206,8 @@ export function revoke(store, id) {
 }
 
 export function authenticate(store, id, key) {
+  if (typeof key !== "string" || !/^[a-zA-Z0-9_-]{43}$/.test(key.trim()))
+    return null;
   const row =
     typeof id === "string" && id.length <= 48
       ? store.db

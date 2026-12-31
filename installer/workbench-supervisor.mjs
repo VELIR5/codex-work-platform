@@ -193,17 +193,40 @@ function spawnService(label, script, args, options) {
   return child;
 }
 
+function running(child) {
+  return (
+    Boolean(child?.pid) && child.exitCode === null && child.signalCode === null
+  );
+}
+function waitForExit(child, timeout) {
+  if (!running(child)) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      child.off("exit", done);
+      resolve(!running(child));
+    };
+    const timer = setTimeout(done, timeout);
+    child.once("exit", done);
+  });
+}
 async function waitForHealth(url, predicate, child, timeoutMs = 20_000) {
   const deadline = Date.now() + timeoutMs;
   let lastError = null;
   while (Date.now() < deadline) {
-    if (child.exitCode !== null)
-      throw Error(`SERVICE_EXITED_BEFORE_READY:${child.exitCode}`);
+    if (!running(child))
+      throw Error(
+        `SERVICE_EXITED_BEFORE_READY:${child.exitCode ?? child.signalCode ?? "unknown"}`,
+      );
     try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(1500) });
+      const response = await fetch(url, {
+        signal: AbortSignal.timeout(1500),
+        redirect: "error",
+        headers: { connection: "close" },
+      });
       if (response.ok) {
         const value = await response.json();
-        if (predicate(value)) return value;
+        if (running(child) && predicate(value)) return value;
       }
     } catch (error) {
       lastError = error;
@@ -215,8 +238,8 @@ async function waitForHealth(url, predicate, child, timeoutMs = 20_000) {
   );
 }
 
-async function terminateProcessTree(child, signal = "SIGTERM") {
-  if (!child?.pid || child.exitCode !== null) return;
+async function terminateProcessTree(child) {
+  if (!running(child)) return;
   if (process.platform === "win32") {
     await new Promise((resolve) => {
       const killer = spawn(
@@ -227,15 +250,26 @@ async function terminateProcessTree(child, signal = "SIGTERM") {
       killer.once("error", resolve);
       killer.once("close", resolve);
     });
-    return;
-  }
-  try {
-    process.kill(-child.pid, signal);
-  } catch {
+  } else {
     try {
-      child.kill(signal);
-    } catch {}
+      process.kill(-child.pid, "SIGTERM");
+    } catch {
+      child.kill("SIGTERM");
+    }
   }
+  // A signal only requests termination. Never start a replacement until
+  // the owned child has exited and released its listening port and lock.
+  if (await waitForExit(child, 3000)) return;
+  if (running(child)) {
+    if (process.platform === "win32") child.kill("SIGKILL");
+    else
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch {
+        child.kill("SIGKILL");
+      }
+  }
+  if (!(await waitForExit(child, 2000))) throw Error("SERVICE_STOP_TIMEOUT");
 }
 
 function openBrowser(url) {
@@ -367,28 +401,29 @@ export async function runSupervisor(input = {}) {
     if (shuttingDown) return;
     shuttingDown = true;
     appendLog(logFile, "supervisor", `shutdown:${reason}`);
-    if (web && web.exitCode === null && config.requestToken) {
+    if (running(web) && config.requestToken) {
       try {
-        await fetch(`${webUrl}/__internal/shutdown`, {
+        const stopped = await fetch(`${webUrl}/__internal/shutdown`, {
           method: "POST",
           headers: { "x-cwp-request-token": config.requestToken },
           signal: AbortSignal.timeout(1500),
+          redirect: "error",
         });
-        await Promise.race([
-          new Promise((resolve) => web.once("exit", resolve)),
-          sleep(3000),
-        ]);
+        await stopped.body?.cancel();
+        if (stopped.ok) await waitForExit(web, 3000);
       } catch {}
     }
-    terminatingWeb = true;
-    try {
-      await terminateProcessTree(web);
-    } finally {
-      terminatingWeb = false;
+    const results = await Promise.allSettled([
+      terminateProcessTree(web),
+      terminateProcessTree(compat),
+    ]);
+    if (results.some((r) => r.status === "rejected")) {
+      appendLog(logFile, "supervisor", "failed to stop a child process");
+      resolveExit(1);
+    } else {
+      cleanupRuntimeFile();
+      resolveExit(exitCode);
     }
-    await terminateProcessTree(compat);
-    cleanupRuntimeFile();
-    resolveExit(exitCode);
   };
 
   const updateRuntime = (changes = {}) => {
@@ -418,6 +453,8 @@ export async function runSupervisor(input = {}) {
     logFile,
   };
   const startCompat = async () => {
+    if (running(compat)) await terminateProcessTree(compat);
+    if (shuttingDown) throw Error("SUPERVISOR_STOPPING");
     compat = spawnService(
       "compat",
       config.compatRuntime,
@@ -431,8 +468,9 @@ export async function runSupervisor(input = {}) {
       compatOptions,
     );
     updateRuntime({ compatPid: compat.pid, state: "STARTING" });
-    compat.once("exit", (code, signal) => {
-      if (!shuttingDown)
+    const launched = compat;
+    launched.once("exit", (code, signal) => {
+      if (!shuttingDown && compat === launched)
         void recover("compat", `${code ?? signal ?? "unknown"}`);
     });
     await waitForHealth(
@@ -442,7 +480,7 @@ export async function runSupervisor(input = {}) {
     );
   };
   const startWeb = async () => {
-    if (web && web.exitCode === null) {
+    if (running(web)) {
       terminatingWeb = true;
       try {
         await terminateProcessTree(web);
@@ -450,6 +488,7 @@ export async function runSupervisor(input = {}) {
         terminatingWeb = false;
       }
     }
+    if (shuttingDown) throw Error("SUPERVISOR_STOPPING");
     web = spawnService(
       "p10",
       config.p10Server,
@@ -480,13 +519,21 @@ export async function runSupervisor(input = {}) {
       webOptions,
     );
     updateRuntime({ webPid: web.pid, state: "STARTING" });
-    web.once("exit", (code, signal) => {
-      if (!shuttingDown && !terminatingWeb) {
+    const launched = web;
+    launched.once("exit", (code, signal) => {
+      if (!shuttingDown && !terminatingWeb && web === launched) {
         if (code === 0) void shutdown("web-requested-stop", 0);
         else void recover("web", `${code ?? signal ?? "unknown"}`);
       }
     });
-    await waitForHealth(`${webUrl}/readyz`, (value) => value?.ok === true, web);
+    await waitForHealth(
+      `${webUrl}/readyz`,
+      (value) =>
+        value?.ok === true &&
+        value.instanceId === config.instanceId &&
+        value.pid === launched.pid,
+      launched,
+    );
   };
   async function recover(kind, detail) {
     if (shuttingDown || restartInFlight) return;
@@ -532,7 +579,7 @@ export async function runSupervisor(input = {}) {
         await sleep(delay);
         if (shuttingDown) return;
         try {
-          if (kind === "compat") {
+          if (kind === "compat" || !running(compat)) {
             terminatingWeb = true;
             try {
               await terminateProcessTree(web);
@@ -541,8 +588,12 @@ export async function runSupervisor(input = {}) {
             }
             web = null;
             await startCompat();
+            kind = "web";
           }
           await startWeb();
+          if (shuttingDown) return;
+          if (!running(compat) || !running(web))
+            throw Error("SERVICE_EXITED_BEFORE_READY");
           consecutiveRestarts = 0;
           updateRuntime({
             state: "RUNNING",
@@ -573,6 +624,7 @@ export async function runSupervisor(input = {}) {
   try {
     await startCompat();
     await startWeb();
+    if (shuttingDown) return await exited;
 
     runtime.state = "RUNNING";
     runtime.readyAt = new Date().toISOString();

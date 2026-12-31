@@ -28,6 +28,7 @@ export const fixtureRunner = {
 export async function fixture({
   policy = samplePolicy,
   runner = fixtureRunner,
+  clock,
 } = {}) {
   const base = await mkdtemp(path.join(os.tmpdir(), "cwp-managed-"));
   const [home, root, keys, backups, restoreDir] = await Promise.all(
@@ -52,7 +53,7 @@ export async function fixture({
     issue(store, id, role, file);
     accounts[role] = { id, key: (await readFile(file, "utf8")).trim() };
   }
-  const service = managedServer(store, runner);
+  const service = managedServer(store, runner, clock);
   const url = await service.listen();
   let stopped = false;
   async function stop() {

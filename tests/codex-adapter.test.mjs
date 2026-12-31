@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   LocalCodexCliAdapter,
+  signedInWithChatGpt,
   parseCodexJsonLine,
   projectOfficialChatGptConfig,
   projectSafeCodexProviderConfig,
@@ -54,6 +55,19 @@ async function runFixture(adapter, root) {
   return { task, events, result: await exit };
 }
 
+test("account matching requires one explicit affirmative ChatGPT status", () => {
+  assert.equal(
+    signedInWithChatGpt("warning\r\nLogged in using ChatGPT\n"),
+    true,
+  );
+  for (const text of [
+    "Not logged in using ChatGPT",
+    "Logged in using ChatGPT disabled",
+    "Logged in using ChatGPT\nLogged in using API key",
+    "Not logged in",
+  ])
+    assert.equal(signedInWithChatGpt(text), false);
+});
 test("Codex CLI probe reports executable and authentication separately", async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), "cwp-adapter-probe-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -76,6 +90,11 @@ test("Codex CLI probe reports executable and authentication separately", async (
     verifiedStatus.executionVerifiedAt,
   );
 
+  const wrong = await adapterFor(root, "wrong-probe").probe({
+    refresh: true,
+    verifyExecution: true,
+  });
+  assert.equal(wrong.capabilities.executionVerified, false);
   const failingExecution = adapterFor(root, "probe-failure");
   const invalidExecution = await failingExecution.probe({
     refresh: true,
@@ -257,6 +276,22 @@ wire_api = "unsupported"
 });
 
 test("Codex JSONL parser keeps structured summaries and redacts tokens", () => {
+  assert.equal(parseCodexJsonLine("null").type, "protocol.invalid_json");
+  assert.equal(
+    parseCodexJsonLine(
+      JSON.stringify({ type: "turn.completed", usage: { input_tokens: 10 } }),
+    ).usage,
+    null,
+  );
+  assert.equal(
+    parseCodexJsonLine(
+      JSON.stringify({
+        type: "turn.completed",
+        usage: { input_tokens: -1, output_tokens: 2 },
+      }),
+    ).usage,
+    null,
+  );
   const fullToken = ["sk", "secretvalue123456"].join("-");
   const maskedToken = ["sk", "4KOu8" + "*".repeat(39) + "RlZj"].join("-");
   const event = parseCodexJsonLine(

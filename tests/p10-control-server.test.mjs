@@ -1,7 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  access,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+  chmod,
+  symlink,
+  mkdir,
+  realpath,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import http from "node:http";
@@ -213,6 +223,12 @@ test("idempotency keys prevent duplicate run creation", async (t) => {
   );
 
   assert.equal(second.run.id, first.run.id);
+  const conflict = await fetch(url + "/api/p10/runs", {
+    ...options,
+    body: JSON.stringify({ title: "different", action: "RUN" }),
+  });
+  assert.equal(conflict.status, 409);
+  assert.equal((await conflict.json()).code, "IDEMPOTENCY_KEY_CONFLICT");
   assert.notEqual(second.run, "[circular]");
   assert.equal(typeof second.run.id, "string");
   assert.equal(state.runs.length, 1);
@@ -856,6 +872,147 @@ test("workflow execution advances dependencies once and survives restart", async
     3,
   );
   assert.equal(state.workflowExecutions[0].state, "COMPLETED");
+  const removed = await fetch(
+    url + "/api/p10/runs/" + state.workflowExecutions[0].runIds[0],
+    { method: "DELETE" },
+  );
+  assert.equal(removed.status, 409);
+  assert.equal((await removed.json()).code, "RUN_WORKFLOW_HISTORY_CONFLICT");
+});
+
+test("restart preserves partial workflow history and resolves expired actions without dispatching old work", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "cwp-p10-history-"));
+  const dbPath = path.join(dir, "platform.sqlite");
+  const old = "2020-01-01T00:00:00.000Z";
+  const execution = (id, state) => ({
+    id,
+    state,
+    version: 1,
+    workflowTitle: "History",
+    nodeIds: ["first"],
+    nodes: [
+      {
+        id: "first",
+        title: "Old task",
+        promptTemplate: "mock",
+        action: "RUN",
+        adapter: "mock",
+      },
+    ],
+    edges: [],
+    runIds: ["missing"],
+  });
+  const run = (id, state, dispatchState) => ({
+    id,
+    title: id,
+    version: 1,
+    state,
+    dispatchState,
+    action: "FILE_WRITE",
+    adapter: "mock",
+    prompt: "sample",
+    createdAt: old,
+    updatedAt: old,
+  });
+  const approval = (id, action, state = "PENDING") => ({
+    id: "approval-" + id,
+    runId: id,
+    state,
+    version: 1,
+    targetVersion: 1,
+    expiresAt: old,
+    action,
+  });
+  await writeFile(
+    dbPath + ".p10.json",
+    JSON.stringify({
+      workflowExecutions: [
+        execution("done", "COMPLETED"),
+        execution("old-failure", "FAILED"),
+        execution("partial", "RUNNING"),
+      ],
+      runs: [
+        run("new", "WAITING_USER", "AWAITING_APPROVAL"),
+        run("expired", "WAITING_USER", "AWAITING_APPROVAL"),
+        run("verified", "VERIFYING", "COMPLETED"),
+        run("stop", "WAITING_USER", "PAUSED"),
+        run("orphan", "QUEUED", "DISPATCHING"),
+      ],
+      approvals: [
+        approval("new", "FILE_WRITE"),
+        approval("expired", "FILE_WRITE", "EXPIRED"),
+        approval("verified", "COMPLETE"),
+        approval("stop", "TERMINATE"),
+      ],
+    }),
+  );
+  const port = await getFreePort(),
+    url = "http://127.0.0.1:" + port;
+  const child = spawn(
+    process.execPath,
+    [
+      path.join(root, "p10-control-server.mjs"),
+      "--db",
+      dbPath,
+      "--port",
+      String(port),
+    ],
+    { stdio: "ignore" },
+  );
+  t.after(async () => {
+    await stopChild(child);
+    await rm(dir, { recursive: true, force: true, maxRetries: 4 });
+  });
+  await waitForHealth(url);
+  const snapshot = () => fetch(url + "/api/p10/state").then((r) => r.json());
+  const state = await snapshot();
+  assert.equal(state.runs.length, 5);
+  const byId = (id) => state.runs.find((run) => run.id === id);
+  assert.equal(byId("new").state, "FAILED");
+  assert.equal(byId("expired").state, "FAILED");
+  assert.equal(byId("verified").phase, "completion-expired");
+  assert.equal(byId("stop").state, "PAUSED");
+  assert.equal(byId("orphan").phase, "dispatch-interrupted");
+  assert.equal(state.approvals.filter((a) => a.state === "PENDING").length, 0);
+  assert.equal(
+    state.workflowExecutions.find((e) => e.id === "done").state,
+    "COMPLETED",
+  );
+  assert.equal(
+    state.workflowExecutions.find((e) => e.id === "old-failure").state,
+    "FAILED",
+  );
+  assert.equal(
+    state.workflowExecutions.find((e) => e.id === "partial").phase,
+    "invalid-snapshot",
+  );
+  const post = (endpoint, body = {}) =>
+    fetch(url + "/api/p10/" + endpoint, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  assert.equal((await post("runs/verified/retry")).status, 409);
+  const renewed = await (
+    await post("runs/verified/actions", { action: "REVIEW" })
+  ).json();
+  assert.equal(renewed.approval.action, "COMPLETE");
+  await approveRequest(url, renewed.approval);
+  const done = await snapshot();
+  assert.equal(done.runs.find((r) => r.id === "verified").state, "COMPLETED");
+  assert.equal(done.runs.length, 5);
+  const retries = await Promise.all([
+    post("runs/new/retry"),
+    post("runs/new/retry"),
+  ]);
+  assert.deepEqual(retries.map((r) => r.status).sort(), [201, 409]);
+  const after = await snapshot();
+  assert.equal(after.runs.filter((r) => r.retryOf === "new").length, 1);
+  assert.equal(after.events.filter((e) => e.type === "RUN_STARTED").length, 0);
+  assert.equal(
+    (await post("runs", { workflowExecutionId: "partial" })).status,
+    400,
+  );
 });
 
 test("approval is rejected after its target run version changes", async (t) => {
@@ -995,6 +1152,91 @@ test("no-progress watchdog terminates a stalled run and writes a system audit re
         item.operator === "system",
     ),
   );
+});
+
+test("a configured token budget requires complete usage even with automatic approvals", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "cwp-p10-token-check-"));
+  const workspace = path.join(dir, "actual"),
+    alias = path.join(dir, "alias");
+  await mkdir(workspace);
+  await symlink(
+    workspace,
+    alias,
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  const port = await getFreePort(),
+    url = "http://127.0.0.1:" + port;
+  const fixture = path.join(root, "tests", "fixtures", "fake-codex-cli.mjs");
+  let command = path.join(root, "tests", "fixtures", "fake-codex.cmd");
+  if (process.platform !== "win32") {
+    command = path.join(dir, "fake-codex");
+    await writeFile(
+      command,
+      `#!/bin/sh\nexec "${process.execPath}" "${fixture}" "$@"\n`,
+    );
+    await chmod(command, 0o755);
+  }
+  const child = spawn(
+    process.execPath,
+    [
+      path.join(root, "p10-control-server.mjs"),
+      "--db",
+      path.join(dir, "platform.sqlite"),
+      "--workspace-root",
+      alias,
+      "--codex-home",
+      dir,
+      "--port",
+      String(port),
+      "--codex-command",
+      command,
+      "--auto-approve-high-risk",
+      "true",
+    ],
+    {
+      windowsHide: true,
+      stdio: "ignore",
+      env: {
+        ...process.env,
+        FAKE_CODEX_MODE: "no-usage",
+        FAKE_CODEX_AUTH: "1",
+      },
+    },
+  );
+  t.after(async () => {
+    await stopChild(child);
+    await rm(dir, { recursive: true, force: true, maxRetries: 5 });
+  });
+  await waitForHealth(url);
+  const response = await fetch(url + "/api/p10/runs", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      adapter: "local-codex-cli",
+      title: "Budget review",
+      tokenBudget: 10,
+    }),
+  });
+  assert.equal(response.status, 201);
+  const { run } = await response.json();
+  assert.equal(run.cwd, await realpath(workspace));
+  assert.ok(
+    ["RUNNING", "VERIFYING"].includes(run.state),
+    run.error || run.phase,
+  );
+  const state = await waitForState(
+    url,
+    (s) =>
+      s.approvals.some((a) => a.action === "COMPLETE") ||
+      s.runs.some((r) => ["FAILED", "MANUAL_INTERVENTION"].includes(r.state)),
+  );
+  const review = state.approvals.find((a) => a.action === "COMPLETE");
+  assert.ok(review, state.runs[0].error || state.runs[0].phase);
+  assert.equal(review.state, "PENDING");
+  assert.equal(state.runs[0].usageReviewRequired, true);
+  assert.equal(state.runs[0].state, "VERIFYING");
+  await approveRequest(url, review);
+  await waitForState(url, (s) => s.runs[0].state === "COMPLETED");
 });
 
 test("missing CLI never falls back to mock and restart loss becomes manual intervention", async (t) => {
@@ -1338,6 +1580,10 @@ test("mutating requests require the installation request token when a browser or
     body: JSON.stringify({ title: "denied" }),
   });
   assert.equal(denied.status, 403);
+  assert.equal(
+    (await fetch(url + "/api/p10/codex/status?verify=1")).status,
+    403,
+  );
   const accepted = await fetch(`${url}/api/p10/runs`, {
     method: "POST",
     headers: {

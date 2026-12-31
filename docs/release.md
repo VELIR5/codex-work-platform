@@ -8,9 +8,10 @@ npm run check
 npm run format:check
 npm test
 npm run test:coverage
+npm run test:managed:coverage
 npm run test:e2e
 npm run public-audit:release
-node scripts/check-version.mjs --tag v1.2.0
+node scripts/check-version.mjs --tag v1.2.1
 npm run build:clean
 npm run verify-release
 npm run build:managed
@@ -23,7 +24,8 @@ keeps at most one recoverable `.previous-*` sibling; `build:clean` retains none,
 so repeated release checks do not accumulate obsolete packages.
 
 GitHub Actions repeats the checks on Linux, Windows, and macOS arm64 runners
-and publishes one tarball plus a `.sha256` sidecar per runner. Windows also
+and verifies the contents of every extracted tarball before publishing one
+tarball plus a `.sha256` sidecar per runner. Windows also
 publishes a ZIP with its own sidecar, then expands and verifies that ZIP before
 upload. A passing CI job is not a substitute for a physical-device
 installation; that acceptance must be reported separately.

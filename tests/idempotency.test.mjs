@@ -35,6 +35,60 @@ test("idempotency executor coalesces and caches supplied keys", async () => {
   assert.equal(calls, 1);
 });
 
+test("idempotency rejects conflicting in-flight and committed requests without retaining their input", async () => {
+  const state = { idempotency: {} };
+  const execute = createIdempotencyExecutor({
+    state,
+    save() {},
+    cleanSnapshot: structuredClone,
+    createKey: () => "generated",
+  });
+  let release,
+    calls = 0;
+  const args = {
+    method: "POST",
+    url: "/runs",
+    suppliedKey: "same",
+    status: 201,
+    input: {
+      prompt: "private sample",
+      options: { b: true, a: ["one", "two"] },
+    },
+    handler: async () => {
+      calls++;
+      await new Promise((resolve) => {
+        release = resolve;
+      });
+      return { ok: true };
+    },
+  };
+  const first = execute(args);
+  const reordered = execute({
+    ...args,
+    input: {
+      options: { a: ["one", "two"], b: true },
+      prompt: "private sample",
+    },
+  });
+  await assert.rejects(
+    execute({ ...args, input: { prompt: "different" } }),
+    /IDEMPOTENCY_KEY_CONFLICT/,
+  );
+  release();
+  await Promise.all([first, reordered]);
+  await assert.rejects(
+    execute({
+      ...args,
+      input: { ...args.input, options: { a: ["two", "one"], b: true } },
+    }),
+    /IDEMPOTENCY_KEY_CONFLICT/,
+  );
+  assert.equal(calls, 1);
+  assert.doesNotMatch(JSON.stringify(state), /private sample/);
+  delete Object.values(state.idempotency)[0].digest;
+  await assert.rejects(execute(args), /IDEMPOTENCY_KEY_CONFLICT/);
+});
+
 test("idempotency executor bounds cache entries and validates keys", async () => {
   const state = { idempotency: {} };
   let sequence = 0;

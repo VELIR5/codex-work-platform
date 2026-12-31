@@ -79,8 +79,49 @@ test("managed package is reproducible and its offline CLI works without npm or t
     assert.deepEqual(result, { id: role, role });
   }
   assert.equal(cli("users", "--data", data).length, 3);
+  const strict = spawnSync(
+    process.execPath,
+    [
+      "--experimental-sqlite",
+      "managed/cli.mjs",
+      "doctor",
+      "--data",
+      data,
+      "--strict",
+      "true",
+    ],
+    {
+      cwd: home,
+      env: { ...process.env, PATH: keys, Path: keys },
+      windowsHide: true,
+      encoding: "utf8",
+      timeout: 15000,
+    },
+  );
+  assert.equal(strict.status, 1, strict.stderr);
+  const report = JSON.parse(strict.stdout);
+  assert.equal(report.ok, false);
+  assert.equal(report.result.preflight, false);
+  assert.equal(report.result.modelCallPerformed, false);
+  assert.equal(cli("policy", "--data", data).workspaceId, "");
+  assert.equal(cli("retention", "--data", data, "--days", "90").count, 0);
   const file = path.join(backups, "day-1.sqlite");
   const { sha256 } = cli("backup", "--data", data, "--out", file);
+  const verified = cli("verify-backup", "--file", file, "--sha256", sha256);
+  assert.equal(verified.sha256, sha256);
+  assert.equal(
+    cli(
+      "verify-anchor",
+      "--data",
+      data,
+      "--sequence",
+      String(verified.receipt.sequence),
+      "--sha256",
+      verified.receipt.hash,
+    ).anchor.hash,
+    verified.receipt.hash,
+  );
+  assert.equal(cli("revoke", "--data", data, "--id", "reviewer").revoked, true);
   const recovery = cli(
     "restore",
     "--file",
