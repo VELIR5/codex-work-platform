@@ -43,10 +43,18 @@ jobs:
       - run: npm run format:check
       - run: npm test
       - run: npm run test:coverage
+      - run: npm run test:managed:coverage
       - run: npm run public-audit:release
       - run: npm run build:managed
       - run: node --experimental-sqlite bin/build-p10-release.mjs --output output/.ci-release
       - run: node --experimental-sqlite bin/build-p10-release.mjs --verify --output output/.ci-release
+      - name: Verify extracted portable tarball
+        shell: bash
+        run: |
+          tar -czf output/ci-portable.tar.gz -C output/.ci-release .
+          mkdir output/ci-extracted
+          tar -xzf output/ci-portable.tar.gz -C output/ci-extracted
+          node --experimental-sqlite scripts/verify-release.mjs output/ci-extracted
       - name: Verify Windows ZIP packaging
         if: runner.os == 'Windows'
         shell: pwsh

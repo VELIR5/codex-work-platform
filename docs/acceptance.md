@@ -10,12 +10,14 @@ One controlled device, one trust domain, one authorized operator. Use separate p
 | 隔离 / Boundaries        | 浏览器只能访问回环地址，数据、密钥、备份、临时目录与项目按用户权限隔离 / Loopback only, restricted directories                | —                   |
 | 登录 / Sign-in           | 企业工作区 UUID、操作员身份与 IT 确认一致，doctor 预检通过 / Authorized workspace, named operator and successful preflight    | —                   |
 | 同机交接 / Handoff       | 退出或切换身份后旧会话失效，正文清空 / Previous access ends, views clear                                                      | —                   |
+| 空闲锁定 / Idle lock     | 静置 5 分钟后旧会话失效，后台刷新不会续期 / Idle access ends despite polling                                                  | —                   |
 | 分权 / Separation        | 申请人不能自批，审计员不能读正文或派发 / No self-approval or auditor execution                                                | —                   |
 | 过期 / Staleness         | 审批后改变示例文件、撤销审批人、更新策略或超时，原授权不能执行 / Changed inputs or expired grants block execution             | —                   |
 | 真实只读任务 / Live read | 用经批准的合成项目发出一次只读任务，确认返回内容、工作区和审计一致 / Authorized live synthetic read returns expected evidence | —                   |
 | 写入 / Edits             | 如启用，执行仅改变副本。退回禁止导出，验收后补丁可在测试分支校验 / No automatic merge, accepted patch applies in check mode   | —                   |
 | 网络与工具 / Egress      | IT 核对模型、网络出口及工具权限，复核目标机器的沙箱策略 / Approved model, destinations, tools and sandbox                     | —                   |
 | 审计 / Audit             | 导出可复核，独立回执可识别缺失或改动，正文及密钥不在导出中 / Verify against external receipt and inspect minimized fields     | —                   |
+| 试点统计 / Report        | 核对 UTC 提交日期、样本数和通过率，并以导出和回执离线复算 / Reproduce cohort counts and rates with a verified export          | —                   |
 | 故障 / Recovery          | 断电或重启演练后检查临时目录、未完成任务及凭证状态 / Inspect scratch files, interrupted jobs and credentials                  | —                   |
 | 备份 / Backup            | 还原至空目录，核对历史，旧钥失效，重新发钥 / Restore to empty directory and reissue access                                    | —                   |
 | 保留与退出 / Retention   | 客户确认任务、备份、下载、导出及服务结束后的处置责任 / Agree data lifecycle and exit handling                                 | —                   |

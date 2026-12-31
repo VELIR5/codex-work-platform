@@ -20,19 +20,6 @@ if [ -n "${CWP_WORKSPACE_ROOT:-}" ]; then set -- "$@" --workspace-root "$CWP_WOR
 if [ "${CWP_AUTO_APPROVE_HIGH_RISK:-0}" = '1' ]; then set -- "$@" --auto-approve-high-risk true; fi
 
 step 'Checking Node.js, Codex CLI, ChatGPT sign-in, disk space, and target folders…' '正在检查 Node.js、Codex CLI、ChatGPT 登录、磁盘和目标目录……'
-preflight_json="$(node --no-warnings --experimental-sqlite "$MANAGER" preflight "$@")" || {
-  code=$?
-  printf '%s\n' "$preflight_json" >&2
-  echo 'Preflight failed. Run codex login and retry / 预检查失败，请执行 codex login 后重试。' >&2
-  exit "$code"
-}
-preflight_ready="$(printf '%s' "$preflight_json" | node -e 'let value="";process.stdin.on("data",chunk=>value+=chunk);process.stdin.on("end",()=>process.stdout.write(JSON.parse(value).result.ready?"1":"0"));')"
-if [ "$preflight_ready" != '1' ]; then
-  printf '%s\n' "$preflight_json" >&2
-  echo 'Preflight did not pass. Run codex login and retry / 预检查未通过，请执行 codex login 后重试。' >&2
-  exit 3
-fi
-
 step 'Installing Codex Work Platform…' '正在安装 Codex 工作台……'
 install_json="$(node --no-warnings --experimental-sqlite "$MANAGER" install "$@")" || {
   code=$?

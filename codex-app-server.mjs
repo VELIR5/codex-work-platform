@@ -73,6 +73,7 @@ export class CodexAppServerClient {
     this.spawnImpl = options.spawnImpl ?? spawn;
     this.experimentalApi = options.experimentalApi !== false;
     this.onNotification = options.onNotification ?? (() => {});
+    this.onDisconnect = options.onDisconnect ?? (() => {});
     this.onServerRequest =
       options.onServerRequest ?? (async () => ({ decision: "cancel" }));
     this.onStderr = options.onStderr ?? (() => {});
@@ -104,30 +105,46 @@ export class CodexAppServerClient {
     });
     this.stderr = "";
     this.started = true;
-    this.child.stdout.setEncoding("utf8");
-    this.child.stdout.on("data", (chunk) => this.#consume(chunk));
-    this.child.stderr.setEncoding("utf8");
-    this.child.stderr.on("data", (chunk) => {
+    this.buffer = "";
+    const child = this.child;
+    const disconnected = (error) => {
+      if (this.child !== child) return;
+      this.#failAll(error);
+      const wasReady = this.initialized;
+      this.started = false;
+      this.initialized = false;
+      this.child = null;
+      if (wasReady) this.onDisconnect(error);
+    };
+    child.stdin.on("error", () => {
+      disconnected(Error("CODEX_APP_SERVER_INPUT_CLOSED"));
+      void terminateChild(child, true);
+    });
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      if (this.child !== child) return;
+      if (this.buffer.length + chunk.length > 16 * 1024 * 1024) {
+        disconnected(Error("CODEX_APP_SERVER_MESSAGE_TOO_LARGE"));
+        void terminateChild(child, true);
+        return;
+      }
+      this.#consume(chunk);
+    });
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk) => {
+      if (this.child !== child) return;
       const text = String(chunk);
       this.stderr = `${this.stderr}${text}`.slice(-2000);
       this.onStderr(text);
     });
-    this.child.once("error", (error) => {
-      this.#failAll(error);
-      this.started = false;
-      this.initialized = false;
-      this.child = null;
-    });
-    this.child.once("close", (code, signal) => {
+    child.once("error", disconnected);
+    child.once("close", (code, signal) => {
       const detail = safeProcessDetail(this.stderr);
-      this.#failAll(
+      disconnected(
         new Error(
           `CODEX_APP_SERVER_EXIT:${code ?? "unknown"}:${signal ?? ""}${detail ? `:${detail}` : ""}`,
         ),
       );
-      this.started = false;
-      this.initialized = false;
-      this.child = null;
     });
     try {
       await this.request("initialize", {
@@ -228,6 +245,9 @@ export class CodexAppServerClient {
     }
     this.pending.clear();
     const child = this.child;
+    this.child = null;
+    this.started = false;
+    this.initialized = false;
     if (child?.pid) {
       if (child.exitCode === null) await terminateChild(child);
       if (child.exitCode === null)
@@ -239,9 +259,6 @@ export class CodexAppServerClient {
         await terminateChild(child, true);
       }
     }
-    this.child = null;
-    this.started = false;
-    this.initialized = false;
   }
 
   #consume(chunk) {
@@ -256,6 +273,8 @@ export class CodexAppServerClient {
       } catch {
         continue;
       }
+      if (!message || typeof message !== "object" || Array.isArray(message))
+        continue;
       if (
         message.id !== undefined &&
         (message.result !== undefined || message.error !== undefined)

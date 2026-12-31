@@ -77,7 +77,7 @@ function walk(directory) {
     }
     if (
       (suspiciousNames.test(relative) ||
-        /(?:\.(?:key|ndjson)|managed\.lock.*|managed-policy\.json)$/i.test(
+        /(?:\.(?:key|ndjson|receipt\.json)|(?:^|\/)audit-(?:report-)?[a-f\d-]+\.json|managed\.lock.*|managed-policy\.json)$/i.test(
           relative,
         )) &&
       relative !== ".env.example"

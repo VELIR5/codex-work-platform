@@ -34,6 +34,7 @@ import { serveWebAsset as serveStaticWebAsset } from "./server/static-assets.mjs
 import { cleanSnapshot } from "./server/redaction.mjs";
 import {
   boundedText,
+  LIMITS,
   validateConversationPrompt,
   validateRunInput,
 } from "./validation.mjs";
@@ -82,6 +83,7 @@ if (sensitiveDirectory(workspaceRoot))
   throw Error("WORKSPACE_ROOT_SENSITIVE_DIRECTORY");
 const stateStore = new StateStore({
   databasePath: controlDatabasePath,
+  appendEvents: true,
   legacyStatePath,
 });
 stateStore.open();
@@ -105,18 +107,11 @@ state.settings.allowedRoots = state.settings.allowedRoots.filter(
 );
 const rootsChanged =
   JSON.stringify(state.settings.allowedRoots) !== originalAllowedRoots;
-let nextEventSequence = 0;
-try {
-  nextEventSequence = stateStore.latestEventSequence();
-} catch {
-  nextEventSequence = Math.max(
-    0,
-    ...state.events.map((item) => Number(item.sequence) || 0),
-  );
-}
+let nextEventSequence = stateStore.latestEventSequence();
 let saveInProgress = false;
 let saveQueued = false;
 let saveRetryTimer = null;
+const clients = new Set();
 const save = () => {
   if (saveInProgress) {
     saveQueued = true;
@@ -124,7 +119,13 @@ const save = () => {
   }
   saveInProgress = true;
   try {
+    const committed = clients.size ? state.events.slice() : [];
     stateStore.save(state);
+    if (saveRetryTimer) {
+      clearTimeout(saveRetryTimer);
+      saveRetryTimer = null;
+    }
+    for (const event of committed) broadcast(event);
     return true;
   } catch (error) {
     console.error(
@@ -157,7 +158,6 @@ const executeIdempotent = createIdempotencyExecutor({
   createKey: id,
   now,
 });
-const clients = new Set();
 const adapters = new Map([
   ["mock", new MockCodexAdapter({ tickMs })],
   [
@@ -210,23 +210,33 @@ function emit(type, payload) {
   event.sourceEventId = event.id;
   state.events.push(event);
   save();
+  return event;
+}
+function broadcast(event) {
   for (const res of clients) {
     try {
-      res.write(`id: ${event.sequence}\ndata: ${JSON.stringify(event)}\n\n`);
+      if (
+        !res.write(`id: ${event.sequence}\ndata: ${JSON.stringify(event)}\n\n`)
+      ) {
+        clients.delete(res);
+        res.end();
+      }
     } catch {
       clients.delete(res);
     }
   }
-  return event;
 }
 async function idempotent(req, res, status, handler) {
+  const input = await body(req);
   const result = await executeIdempotent({
+    input,
     method: req.method,
     url: req.url,
     suppliedKey: req.headers["idempotency-key"],
     status,
     handler,
   });
+  if (saveRetryTimer && !save()) throw Error("CONTROL_STORE_UNAVAILABLE");
   return json(res, result.status, result.body);
 }
 function findRun(runId) {
@@ -269,16 +279,8 @@ function deleteWorkflow(workflowId, idempotencyKey) {
     (execution) => execution.workflowId === workflowId,
   );
   if (
-    executions.some((execution) =>
-      [
-        "QUEUED",
-        "RUNNING",
-        "WAITING_USER",
-        "PAUSED",
-        "VERIFYING",
-        "MANUAL_INTERVENTION",
-      ].includes(execution.state),
-    )
+    executions.some((execution) => activeRun(execution)) ||
+    state.runs.some((run) => run.workflowId === workflowId && activeRun(run))
   )
     throw Error("WORKFLOW_HAS_ACTIVE_EXECUTION");
   const runIds = new Set(
@@ -434,10 +436,45 @@ function findWorkflowExecution(executionId) {
 function runsForWorkflowExecution(executionId) {
   return state.runs.filter((run) => run.workflowExecutionId === executionId);
 }
+function activeRun(run) {
+  return ["QUEUED", "RUNNING", "WAITING_USER", "PAUSED", "VERIFYING"].includes(
+    run.state,
+  );
+}
+function checkExecutionHistory(execution, runs) {
+  if (execution.phase === "invalid-snapshot") return false;
+  const ids = new Set(runs.map((run) => run.id));
+  const completed = new Set(
+    runs
+      .filter((run) => run.state === "COMPLETED")
+      .map((run) => run.workflowNodeId),
+  );
+  const nodes = execution.nodeIds;
+  if (
+    !Array.isArray(nodes) ||
+    !nodes.length ||
+    !Array.isArray(execution.nodes) ||
+    !Array.isArray(execution.edges) ||
+    execution.nodes.length !== nodes.length ||
+    new Set(execution.nodes.map((node) => node.id)).size !== nodes.length ||
+    execution.nodes.some((node) => !nodes.includes(node.id)) ||
+    runs.some((run) => !nodes.includes(run.workflowNodeId)) ||
+    (execution.runIds ?? []).some((id) => !ids.has(id)) ||
+    (execution.completedNodeIds ?? []).some((id) => !completed.has(id))
+  ) {
+    transitionWorkflowExecutionToManual(
+      execution,
+      "Incomplete workflow history. Review previous actions before starting a new execution.",
+    );
+    return false;
+  }
+  return true;
+}
 function syncWorkflowExecution(executionId) {
   const execution = findWorkflowExecution(executionId);
   if (!execution) return null;
   const runs = runsForWorkflowExecution(executionId);
+  if (!checkExecutionHistory(execution, runs)) return execution;
   const completedNodeIds = [
     ...new Set(
       runs
@@ -452,11 +489,7 @@ function syncWorkflowExecution(executionId) {
     )?.adapterThreadId ??
     execution.adapterThreadId ??
     null;
-  const active = runs.some((run) =>
-    ["QUEUED", "RUNNING", "WAITING_USER", "PAUSED", "VERIFYING"].includes(
-      run.state,
-    ),
-  );
+  const active = runs.some(activeRun);
   const manualRun = runs.find(
     (run) => run.state === "MANUAL_INTERVENTION" && !run.supersededBy,
   );
@@ -638,7 +671,7 @@ function webStateSnapshot(options = {}) {
     Math.min(500, Number(options.eventLimit ?? 200)),
   );
   const eventAfter = Math.max(0, Number(options.eventAfter ?? 0));
-  const allEvents = state.events;
+
   const runLimit = Math.max(1, Math.min(500, Number(options.runLimit ?? 500)));
   const approvalLimit = Math.max(
     1,
@@ -649,22 +682,10 @@ function webStateSnapshot(options = {}) {
     Math.min(500, Number(options.workflowLimit ?? 500)),
   );
   const logLimit = Math.max(1, Math.min(500, Number(options.logLimit ?? 500)));
-  let eventPage;
-  try {
-    eventPage = stateStore.listEventsPage({
-      after: eventAfter,
-      limit: eventLimit,
-    });
-  } catch {
-    const matching = allEvents.filter(
-      (event) => Number(event.sequence) > eventAfter,
-    );
-    eventPage = {
-      events: matching.slice(-eventLimit),
-      eventTotal: matching.length,
-      latestSequence: Number(allEvents.at(-1)?.sequence ?? 0),
-    };
-  }
+  const eventPage = stateStore.listEventsPage({
+    after: eventAfter,
+    limit: eventLimit,
+  });
   const { idempotency, ...visibleState } = state;
   const snapshot = cleanSnapshot({
     ...visibleState,
@@ -806,7 +827,10 @@ async function handleAdapterExit(runId, result) {
   const run = findRun(runId);
   if (
     !run ||
-    ["PAUSED", "FAILED", "COMPLETED", "WAITING_USER"].includes(run.state)
+    !(
+      run.state === "RUNNING" ||
+      (run.state === "QUEUED" && run.dispatchState === "DISPATCHING")
+    )
   )
     return;
   if (result.threadId) run.adapterThreadId = result.threadId;
@@ -848,6 +872,7 @@ async function handleAdapterExit(runId, result) {
   try {
     const adapter = adapterFor(run);
     const artifacts = await adapter.collectArtifacts(run.adapterTaskId);
+    if (!["RUNNING", "QUEUED"].includes(run.state)) return;
     for (const artifactInput of artifacts) {
       const artifact = {
         ...commonRecord(run.projectId, null, "VERIFIED"),
@@ -975,6 +1000,8 @@ async function dispatchOnce(runId) {
       adapterTaskId: task.id,
     });
     await adapter.startTask(task.id, adapterCallbacks(runId));
+    if (run.state !== "QUEUED" || run.dispatchState !== "DISPATCHING")
+      return run;
     const startedAt = run.startedAt ?? now();
     transitionRun(run, "RUNNING", "executing", "RUN_STARTED", {
       dispatchState: "RUNNING",
@@ -1002,7 +1029,12 @@ async function dispatchOnce(runId) {
     return run;
   }
 }
-async function createRun(input, idempotencyKey = null, inheritedThread = null) {
+async function createRun(
+  input,
+  idempotencyKey = null,
+  inheritedThread = null,
+  original = null,
+) {
   if (deletingProjects.has(input.projectId))
     throw Error("PROJECT_DELETE_CONFLICT");
   const validated = validateRunInput(input);
@@ -1069,6 +1101,10 @@ async function createRun(input, idempotencyKey = null, inheritedThread = null) {
       !hasGitRepository(defaultProjectRoot(input.cwd, input.projectId)),
   };
   state.runs.push(run);
+  if (original) {
+    original.supersededBy = run.id;
+    bump(original);
+  }
   const event = emit("RUN_CREATED", {
     projectId: run.projectId,
     runId: run.id,
@@ -1103,6 +1139,10 @@ async function retryRun(runId, idempotencyKey = null) {
   if (!original) throw Error("RUN_NOT_FOUND");
   if (
     original.supersededBy ||
+    original.phase === "completion-expired" ||
+    (original.workflowExecutionId &&
+      findWorkflowExecution(original.workflowExecutionId)?.phase ===
+        "invalid-snapshot") ||
     !["FAILED", "MANUAL_INTERVENTION"].includes(original.state)
   )
     throw Error("RUN_NOT_RETRYABLE");
@@ -1115,7 +1155,7 @@ async function retryRun(runId, idempotencyKey = null) {
   const retry = await createRun(
     {
       projectId: original.projectId,
-      title: `${original.title} / 重试 ${Number(original.attempt ?? 1) + 1}`,
+      title: `${original.title.slice(0, LIMITS.title - 10)} / 重试 ${Number(original.attempt ?? 1) + 1}`,
       prompt: original.prompt,
       action: original.action,
       adapter: original.adapter,
@@ -1139,9 +1179,9 @@ async function retryRun(runId, idempotencyKey = null) {
       skipGitRepoCheck: original.skipGitRepoCheck,
     },
     idempotencyKey,
+    null,
+    original,
   );
-  original.supersededBy = retry.id;
-  bump(original);
   emit("RUN_RETRY_CREATED", {
     projectId: original.projectId,
     runId: retry.id,
@@ -1155,16 +1195,10 @@ async function retryRun(runId, idempotencyKey = null) {
 async function scheduleWorkflowExecution(executionId) {
   const execution = findWorkflowExecution(executionId);
   if (!execution) throw Error("WORKFLOW_EXECUTION_NOT_FOUND");
-  const nodes = execution.nodes ?? [];
-  const edges = execution.edges;
-  if (nodes.length !== execution.nodeIds.length) {
-    transitionWorkflowExecutionToManual(
-      execution,
-      "The persisted workflow snapshot is incomplete",
-    );
-    return [];
-  }
+  if (!activeRun(execution)) return [];
+  const { nodes, edges } = execution;
   const runs = runsForWorkflowExecution(execution.id);
+  if (!checkExecutionHistory(execution, runs)) return [];
   const scheduledNodeIds = runs.map((run) => run.workflowNodeId);
   const completedNodeIds = runs
     .filter((run) => run.state === "COMPLETED")
@@ -1177,11 +1211,7 @@ async function scheduleWorkflowExecution(executionId) {
   );
   if (
     !readyNodes.length &&
-    !runs.some((run) =>
-      ["QUEUED", "RUNNING", "WAITING_USER", "PAUSED", "VERIFYING"].includes(
-        run.state,
-      ),
-    ) &&
+    !runs.some(activeRun) &&
     completedNodeIds.length < nodes.length
   ) {
     transitionWorkflowExecutionToManual(
@@ -1193,10 +1223,21 @@ async function scheduleWorkflowExecution(executionId) {
   }
   const createdRuns = [];
   for (const node of readyNodes) {
+    // Another node may have completed while the previous dispatch was awaiting its adapter.
+    if (!activeRun(execution)) break;
+    if (
+      runsForWorkflowExecution(execution.id).some(
+        (run) => run.workflowNodeId === node.id,
+      )
+    )
+      continue;
     const run = await createRun(
       {
         projectId: execution.projectId,
-        title: `${execution.workflowTitle} / ${node.title}`,
+        title: `${execution.workflowTitle} / ${node.title}`.slice(
+          0,
+          LIMITS.title,
+        ),
         prompt: node.promptTemplate,
         action: node.action,
         adapter: node.adapter,
@@ -1264,7 +1305,6 @@ async function createWorkflowExecution(
       )
     : null;
   if (existing) {
-    await scheduleWorkflowExecution(existing.id);
     return { execution: existing, runs: runsForWorkflowExecution(existing.id) };
   }
   const graph = getWorkflowGraph(state, workflowId);
@@ -1280,7 +1320,9 @@ async function createWorkflowExecution(
           {
             ...input,
             projectId: graph.workflow.projectId,
-            title: input.title ?? `${graph.workflow.title} / ${node.title}`,
+            title:
+              input.title ??
+              `${graph.workflow.title} / ${node.title}`.slice(0, LIMITS.title),
             prompt: input.prompt ?? node.promptTemplate,
             action: input.action ?? node.action,
             adapter: input.adapter ?? node.adapter,
@@ -1340,6 +1382,7 @@ function completeRun(run) {
   if (run.state !== "VERIFYING") throw Error("RUN_NOT_VERIFYING");
   transitionRun(run, "COMPLETED", "completed", "RUN_COMPLETED", {
     dispatchState: "COMPLETED",
+    finishedAt: now(),
     error: null,
   });
 }
@@ -1376,6 +1419,34 @@ async function applyRunAction(
   const run = findRun(runId);
   if (!run) throw Error("RUN_NOT_FOUND");
   action = String(action ?? "").toUpperCase();
+  if (action === "REVIEW") {
+    if (
+      run.state !== "MANUAL_INTERVENTION" ||
+      run.phase !== "completion-expired" ||
+      run.supersededBy
+    )
+      throw Error("RUN_NOT_VERIFYING");
+    transitionRun(
+      run,
+      "VERIFYING",
+      "awaiting-completion-approval",
+      "RUN_VERIFYING",
+      {
+        error: null,
+        manualInterventionReason: null,
+        dispatchState: "COMPLETED",
+      },
+    );
+    recordOperatorAction(run, action, reason, "web-operator", idempotencyKey);
+    const approval = requestApproval(
+      run,
+      "COMPLETE",
+      "Completion approval renewed. Review the existing result.",
+      idempotencyKey,
+    );
+    save();
+    return { run, approval };
+  }
   if (action === "PAUSE") {
     if (run.state !== "RUNNING") throw Error("RUN_NOT_RUNNING");
     await adapterFor(run).pauseTask(run.adapterTaskId);
@@ -1515,18 +1586,10 @@ async function enforceRunLimits() {
 async function approve(approvalId, input, idempotencyKey = null) {
   const approval = state.approvals.find((a) => a.id === approvalId);
   if (!approval) throw Error("APPROVAL_NOT_FOUND");
+  if (approval.state === "EXPIRED") throw Error("APPROVAL_EXPIRED");
   if (approval.state !== "PENDING") throw Error("APPROVAL_NOT_PENDING");
-  if (new Date(approval.expiresAt) <= new Date()) {
-    approval.state = "EXPIRED";
-    approval.decidedAt = now();
-    approval.updatedAt = now();
-    bump(approval);
-    emit("APPROVAL_EXPIRED", {
-      projectId: approval.projectId,
-      approvalId,
-      approval,
-    });
-    save();
+  if (!approvalCurrent(approval)) {
+    expireApproval(approval);
     throw Error("APPROVAL_EXPIRED");
   }
   const decision = String(input.decision ?? "").toUpperCase();
@@ -1638,6 +1701,7 @@ function deleteRun(
   if (!run) throw Error("RUN_NOT_FOUND");
   if (!["FAILED", "MANUAL_INTERVENTION", "COMPLETED"].includes(run.state))
     throw Error("RUN_NOT_TERMINAL");
+  if (run.workflowExecutionId) throw Error("RUN_WORKFLOW_HISTORY_CONFLICT");
   const deletedAt = now();
   state.approvals = state.approvals.filter((item) => item.runId !== runId);
   state.artifacts = state.artifacts.filter((item) => item.runId !== runId);
@@ -1661,22 +1725,33 @@ function deleteRun(
   return { id: runId, title: run.title, previousState: run.state, deletedAt };
 }
 async function recoverPersistedRuns() {
-  for (const approval of state.approvals) {
-    if (
-      approval.state === "PENDING" &&
-      new Date(approval.expiresAt) <= new Date()
-    ) {
-      approval.state = "EXPIRED";
-      approval.decidedAt = now();
-      approval.updatedAt = now();
-      emit("APPROVAL_EXPIRED", {
-        projectId: approval.projectId,
-        approvalId: approval.id,
-        approval,
-      });
-    }
+  expirePendingApprovals();
+  // Older versions only expired the approval. Repair any still-waiting run once.
+  const latest = new Map();
+  for (const a of state.approvals) latest.set(a.runId + ":" + a.action, a);
+  for (const a of latest.values()) if (a.state === "EXPIRED") resolveExpiry(a);
+  for (const execution of state.workflowExecutions) {
+    if (activeRun(execution))
+      checkExecutionHistory(execution, runsForWorkflowExecution(execution.id));
   }
   for (const run of state.runs) {
+    if (
+      run.state === "QUEUED" &&
+      (run.dispatchState === "DISPATCHING" ||
+        (run.risk === "HIGH" && run.dispatchState !== "READY"))
+    ) {
+      transitionRun(
+        run,
+        "MANUAL_INTERVENTION",
+        "dispatch-interrupted",
+        "RUN_MANUAL_INTERVENTION",
+        {
+          dispatchState: "MANUAL_INTERVENTION",
+          manualInterventionReason:
+            "Interrupted dispatch. Check the previous attempt before retrying.",
+        },
+      );
+    }
     if (run.state === "RUNNING") {
       if (run.adapter === "local-codex-cli") {
         transitionRun(
@@ -1713,6 +1788,7 @@ async function recoverPersistedRuns() {
       );
   }
   for (const execution of state.workflowExecutions) {
+    if (!activeRun(execution)) continue;
     syncWorkflowExecution(execution.id);
     try {
       await scheduleWorkflowExecution(execution.id);
@@ -1722,26 +1798,59 @@ async function recoverPersistedRuns() {
   }
   save();
 }
-function expirePendingApprovals() {
-  let changed = false;
-  for (const approval of state.approvals) {
-    if (
-      approval.state === "PENDING" &&
-      new Date(approval.expiresAt) <= new Date()
-    ) {
-      approval.state = "EXPIRED";
-      approval.decidedAt = now();
-      approval.updatedAt = now();
-      approval.version = Number(approval.version ?? 0) + 1;
-      emit("APPROVAL_EXPIRED", {
-        projectId: approval.projectId,
-        approvalId: approval.id,
-        approval,
-      });
-      changed = true;
-    }
+function approvalCurrent(approval) {
+  return Date.parse(approval.expiresAt) > Date.now();
+}
+function resolveExpiry(approval) {
+  const run = findRun(approval.runId);
+  if (!run || run.version !== approval.targetVersion) return;
+  if (approval.action === "COMPLETE" && run.state === "VERIFYING") {
+    transitionRun(
+      run,
+      "MANUAL_INTERVENTION",
+      "completion-expired",
+      "RUN_MANUAL_INTERVENTION",
+      {
+        dispatchState: "COMPLETED",
+        error:
+          "Completion approval expired. Request review of the existing result.",
+      },
+    );
+  } else if (run.state === "WAITING_USER" && approval.action === run.action) {
+    transitionRun(run, "FAILED", "start-expired", "RUN_FAILED", {
+      dispatchState: "EXPIRED",
+      error: "Start approval expired",
+      finishedAt: now(),
+    });
+  } else if (
+    ["TERMINATE", "TAKEOVER", "RESUME"].includes(approval.action) &&
+    run.state === "WAITING_USER" &&
+    run.dispatchState === "PAUSED"
+  ) {
+    transitionRun(run, "PAUSED", "action-expired", "RUN_PAUSED", {
+      dispatchState: "PAUSED",
+      error: "Action approval expired",
+    });
   }
-  if (changed) save();
+}
+function expireApproval(approval) {
+  approval.state = "EXPIRED";
+  approval.decidedAt = now();
+  approval.approver = "system";
+  bump(approval);
+  emit("APPROVAL_EXPIRED", {
+    projectId: approval.projectId,
+    approvalId: approval.id,
+    runId: approval.runId,
+    approval,
+  });
+  resolveExpiry(approval);
+}
+function expirePendingApprovals() {
+  for (const approval of state.approvals) {
+    if (approval.state === "PENDING" && !approvalCurrent(approval))
+      expireApproval(approval);
+  }
 }
 function workflowContext(idempotencyKey = null) {
   return { id, now, emit, idempotencyKey };
@@ -1764,8 +1873,7 @@ async function proxyCompat(req, res) {
   res.end(upstream.bytes);
 }
 const compatReady = () => compatClient.ready();
-async function createProjectThroughCompat(req, res) {
-  const input = await body(req);
+async function createProjectThroughCompat(key, input) {
   input.title = boundedText(input.title, "PROJECT_TITLE_REQUIRED", 200, {
     required: true,
   });
@@ -1789,8 +1897,7 @@ async function createProjectThroughCompat(req, res) {
       headers: {
         accept: "application/json",
         "content-type": "application/json",
-        "idempotency-key":
-          req.headers["idempotency-key"] ?? crypto.randomUUID(),
+        "idempotency-key": key,
       },
       body: JSON.stringify({ ...input, projectDirectory }),
     });
@@ -1809,11 +1916,16 @@ async function createProjectThroughCompat(req, res) {
     try {
       fs.rmdirSync(projectDirectory);
     } catch {}
+    const error = Error(payload.code || "PROJECT_CREATE_FAILED");
+    error.statusCode = status;
+    throw error;
   }
-  return json(res, status, payload);
+  if (!payload.project?.id) throw Error("COMPAT_RESPONSE_INVALID");
+  return payload;
 }
 await recoverPersistedRuns();
 const watchdog = setInterval(() => {
+  expirePendingApprovals();
   void enforceRunLimits();
 }, watchdogMs);
 watchdog.unref();
@@ -1843,11 +1955,18 @@ const server = http.createServer(async (req, res) => {
     )
       return json(res, 403, { ok: false, code: "ORIGIN_NOT_ALLOWED" });
     const mutating = !["GET", "HEAD", "OPTIONS"].includes(req.method);
+    const modelCheck =
+      u.pathname === "/api/p10/codex/status" &&
+      u.searchParams.get("verify") === "1";
     const origin = String(req.headers.origin ?? "");
-    if (!originAllowed(origin, { host, port }))
+    if (
+      !originAllowed(origin, { host, port }) ||
+      (u.pathname.startsWith("/api/") &&
+        ["cross-site", "same-site"].includes(req.headers["sec-fetch-site"]))
+    )
       return json(res, 403, { ok: false, code: "ORIGIN_NOT_ALLOWED" });
     if (
-      mutating &&
+      (mutating || modelCheck) &&
       requestToken &&
       req.headers["x-cwp-request-token"] !== requestToken
     )
@@ -1895,6 +2014,8 @@ const server = http.createServer(async (req, res) => {
       } catch (error) {
         controlDatabase = { ok: false, code: "CONTROL_DB_NOT_READY" };
       }
+      if (saveRetryTimer)
+        controlDatabase = { ok: false, code: "CONTROL_STORE_UNAVAILABLE" };
       const ready = compat.ok === true && controlDatabase.ok === true;
       return json(res, ready ? 200 : 503, {
         ok: ready,
@@ -1908,6 +2029,8 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(204, { "cache-control": "public, max-age=86400" });
       return res.end();
     }
+    if (saveRetryTimer && u.pathname.startsWith("/api/") && !save())
+      throw Error("CONTROL_STORE_UNAVAILABLE");
     if (u.pathname === "/api/p10/settings" && req.method === "GET") {
       return json(res, 200, {
         ok: true,
@@ -1927,8 +2050,7 @@ const server = http.createServer(async (req, res) => {
       u.pathname === "/api/p10/settings/project-root" &&
       req.method === "POST"
     ) {
-      return await idempotent(req, res, 200, async () => {
-        const input = await body(req);
+      return await idempotent(req, res, 200, async (_key, input) => {
         const rawProjectRoot = String(input.projectRoot ?? "").trim();
         if (!rawProjectRoot) throw Error("PROJECT_ROOT_REQUIRED");
         const projectRoot = path.resolve(rawProjectRoot);
@@ -1957,7 +2079,7 @@ const server = http.createServer(async (req, res) => {
     }
     const projectDeleteMatch = u.pathname.match(/^\/api\/projects\/([^/]+)$/);
     if (projectDeleteMatch && req.method === "DELETE") {
-      return await idempotent(req, res, 200, async (key) => {
+      return await idempotent(req, res, 200, async (key, input) => {
         const projectId = decodeURIComponent(projectDeleteMatch[1]);
         if (deletingProjects.has(projectId))
           throw Error("PROJECT_DELETE_CONFLICT");
@@ -1973,7 +2095,7 @@ const server = http.createServer(async (req, res) => {
                 "content-type": "application/json",
                 "idempotency-key": key,
               },
-              body: JSON.stringify(await body(req)),
+              body: JSON.stringify(input),
             },
           );
           const { ok, status, payload } = upstream;
@@ -1994,7 +2116,7 @@ const server = http.createServer(async (req, res) => {
       });
     }
     if (u.pathname === "/api/projects" && req.method === "POST")
-      return await createProjectThroughCompat(req, res);
+      return await idempotent(req, res, 201, createProjectThroughCompat);
     if (u.pathname === "/api/p10/state" && req.method === "GET") {
       expirePendingApprovals();
       return json(
@@ -2046,33 +2168,13 @@ const server = http.createServer(async (req, res) => {
       );
       const type = u.searchParams.get("type");
       const projectId = u.searchParams.get("projectId");
-      let page;
-      try {
-        page = stateStore.listEventsPage({
-          after,
-          before,
-          limit,
-          type,
-          projectId,
-        });
-      } catch {
-        const filtered = state.events.filter(
-          (event) =>
-            Number(event.sequence) > after &&
-            Number(event.sequence) < before &&
-            (!type || event.type === type) &&
-            (!projectId || event.projectId === projectId),
-        );
-        const events = filtered.slice(-limit);
-        page = {
-          events,
-          eventTotal: filtered.length,
-          latestSequence: Number(state.events.at(-1)?.sequence ?? 0),
-          nextAfter: Number(events.at(-1)?.sequence ?? after),
-          nextBefore: Number(events.at(0)?.sequence ?? before),
-          hasMoreBefore: filtered.length > events.length,
-        };
-      }
+      const page = stateStore.listEventsPage({
+        after,
+        before,
+        limit,
+        type,
+        projectId,
+      });
       return json(res, 200, { ok: true, ...cleanSnapshot(page) });
     }
     if (u.pathname === "/api/p10/runs" && req.method === "GET") {
@@ -2140,8 +2242,7 @@ const server = http.createServer(async (req, res) => {
       /^\/api\/p10\/conversations\/([^/]+)\/turns$/,
     );
     if (conversationTurnMatch && req.method === "POST") {
-      return await idempotent(req, res, 201, async () => {
-        const input = await body(req);
+      return await idempotent(req, res, 201, async (_key, input) => {
         const prompt = validateConversationPrompt(input.prompt);
         const threadId = decodeURIComponent(conversationTurnMatch[1]);
         const owner = state.runs.findLast(
@@ -2167,8 +2268,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true, workflows: listWorkflowGraphs(state) });
     }
     if (u.pathname === "/api/p10/workflows" && req.method === "POST") {
-      return await idempotent(req, res, 201, async (key) => {
-        const input = await body(req);
+      return await idempotent(req, res, 201, async (key, input) => {
         if (deletingProjects.has(input.projectId))
           throw Error("PROJECT_DELETE_CONFLICT");
         const workflow = createWorkflow(state, input, workflowContext(key));
@@ -2191,11 +2291,11 @@ const server = http.createServer(async (req, res) => {
       /^\/api\/p10\/workflows\/([^/]+)\/nodes$/,
     );
     if (workflowNodeMatch && req.method === "POST") {
-      return await idempotent(req, res, 201, async (key) => {
+      return await idempotent(req, res, 201, async (key, input) => {
         const node = addWorkflowNode(
           state,
           workflowNodeMatch[1],
-          await body(req),
+          input,
           workflowContext(key),
         );
         save();
@@ -2206,11 +2306,11 @@ const server = http.createServer(async (req, res) => {
       /^\/api\/p10\/workflows\/([^/]+)\/edges$/,
     );
     if (workflowEdgeMatch && req.method === "POST") {
-      return await idempotent(req, res, 201, async (key) => {
+      return await idempotent(req, res, 201, async (key, input) => {
         const result = addWorkflowEdge(
           state,
           workflowEdgeMatch[1],
-          await body(req),
+          input,
           workflowContext(key),
         );
         save();
@@ -2221,11 +2321,11 @@ const server = http.createServer(async (req, res) => {
       /^\/api\/p10\/workflows\/([^/]+)\/order$/,
     );
     if (workflowOrderMatch && (req.method === "POST" || req.method === "PUT")) {
-      return await idempotent(req, res, 200, async (key) => {
+      return await idempotent(req, res, 200, async (key, input) => {
         const result = replaceWorkflowOrder(
           state,
           workflowOrderMatch[1],
-          await body(req),
+          input,
           workflowContext(key),
         );
         save();
@@ -2236,8 +2336,7 @@ const server = http.createServer(async (req, res) => {
       /^\/api\/p10\/workflows\/([^/]+)\/runs$/,
     );
     if (workflowRunMatch && req.method === "POST") {
-      return await idempotent(req, res, 201, async (key) => {
-        const input = await body(req);
+      return await idempotent(req, res, 201, async (key, input) => {
         const result = await createWorkflowExecution(
           workflowRunMatch[1],
           input,
@@ -2270,7 +2369,8 @@ const server = http.createServer(async (req, res) => {
         0,
         Number.MAX_SAFE_INTEGER,
       );
-      const pendingEvents = state.events.filter((e) => e.sequence > last);
+      const pending = stateStore.listEventsPage({ after: last, limit: 500 });
+      const pendingEvents = pending.events;
       try {
         for (const event of pendingEvents.slice(-500))
           res.write(
@@ -2279,7 +2379,7 @@ const server = http.createServer(async (req, res) => {
       } catch {
         return res.end();
       }
-      if (pendingEvents.length > 500)
+      if (pending.hasMoreBefore)
         res.write(
           `event: history-truncated\ndata: ${JSON.stringify({ after: last, latest: pendingEvents.at(-1)?.sequence ?? last })}\n\n`,
         );
@@ -2291,17 +2391,26 @@ const server = http.createServer(async (req, res) => {
         } catch {}
       }, 15_000);
       heartbeat.unref();
-      req.on("close", () => {
+      res.once("close", () => {
         clearInterval(heartbeat);
         clients.delete(res);
       });
       return;
     }
     if (u.pathname === "/api/p10/runs" && req.method === "POST") {
-      return await idempotent(req, res, 201, async (key) => ({
-        ok: true,
-        run: await createRun(await body(req), key),
-      }));
+      return await idempotent(req, res, 201, async (key, input) => {
+        if (
+          [
+            "workflowExecutionId",
+            "workflowNodeId",
+            "workflowId",
+            "attempt",
+            "retryOf",
+          ].some((field) => input[field] != null)
+        )
+          throw Error("RUN_LINK_INVALID");
+        return { ok: true, run: await createRun(input, key) };
+      });
     }
     const deleteRunMatch = u.pathname.match(/^\/api\/p10\/runs\/([^/]+)$/);
     if (deleteRunMatch && req.method === "DELETE") {
@@ -2330,8 +2439,7 @@ const server = http.createServer(async (req, res) => {
       /^\/api\/p10\/runs\/([^/]+)\/actions$/,
     );
     if (actionMatch && req.method === "POST") {
-      return await idempotent(req, res, 200, async (key) => {
-        const input = await body(req);
+      return await idempotent(req, res, 200, async (key, input) => {
         return {
           ok: true,
           ...(await applyRunAction(
@@ -2345,9 +2453,9 @@ const server = http.createServer(async (req, res) => {
     }
     const approvalMatch = u.pathname.match(/^\/api\/p10\/approvals\/([^/]+)$/);
     if (approvalMatch && req.method === "POST") {
-      return await idempotent(req, res, 200, async (key) => ({
+      return await idempotent(req, res, 200, async (key, input) => ({
         ok: true,
-        approval: await approve(approvalMatch[1], await body(req), key),
+        approval: await approve(approvalMatch[1], input, key),
       }));
     }
     if (u.pathname === "/" && req.method === "GET") {
@@ -2381,7 +2489,13 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     const code = publicErrorCode(error);
-    return json(res, statusForError(code), {
+    const status =
+      Number.isInteger(error.statusCode) &&
+      error.statusCode >= 400 &&
+      error.statusCode <= 599
+        ? error.statusCode
+        : statusForError(code);
+    return json(res, status, {
       ok: false,
       code,
       message: code === "INTERNAL_ERROR" ? "Request failed" : code,

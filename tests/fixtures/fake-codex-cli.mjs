@@ -58,7 +58,7 @@ if (executionProbe) {
     item: {
       id: "probe-item",
       type: "agent_message",
-      text: "CODEX_WORK_PLATFORM_PROBE_OK",
+      text: mode === "wrong-probe" ? "wrong" : "CODEX_WORK_PLATFORM_PROBE_OK",
     },
   });
   send({

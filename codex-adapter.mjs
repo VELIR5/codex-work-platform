@@ -5,6 +5,25 @@ import os from "node:os";
 import path from "node:path";
 
 const now = () => new Date().toISOString();
+export function signedInWithChatGpt(output) {
+  const lines = String(output)
+    .split(/\r?\n/)
+    .map((line) => line.trim());
+  const statuses = lines.filter((line) =>
+    /^(?:not\s+)?logged in\b/i.test(line),
+  );
+  return (
+    statuses.length === 1 && /^logged in using chatgpt$/i.test(statuses[0])
+  );
+}
+export function accountEnvironment(env) {
+  return Object.fromEntries(
+    Object.entries(env).filter(
+      ([name]) =>
+        !/^(?:OPENAI_API_KEY|CODEX_API_KEY|OPENAI_BASE_URL)$/i.test(name),
+    ),
+  );
+}
 const secretPatterns = [
   /\b(?:sk|rk|pk)-[A-Za-z0-9_*.-]{4,}/gi,
   /\b(?:gh[pousr]|github_pat)_[A-Za-z0-9_*.-]{4,}/gi,
@@ -706,11 +725,7 @@ export class LocalCodexCliAdapter {
     this.allowWebSearch = options.allowWebSearch === true;
     this.isolateUserConfig = options.isolateUserConfig !== false;
     this.requireChatGptAuth = options.requireChatGptAuth === true;
-    if (this.requireChatGptAuth) {
-      delete this.env.OPENAI_API_KEY;
-      delete this.env.CODEX_API_KEY;
-      delete this.env.OPENAI_BASE_URL;
-    }
+    if (this.requireChatGptAuth) this.env = accountEnvironment(this.env);
     this.provider = options.provider ?? {
       name: "openai",
       label: "OpenAI",
@@ -815,9 +830,9 @@ export class LocalCodexCliAdapter {
     const loginStatus = `${loginResult.stdout}\n${loginResult.stderr}`;
     const authenticated =
       loginResult.code === 0 &&
-      (!this.requireChatGptAuth ||
-        /Logged in using ChatGPT/i.test(loginStatus));
-    if (!authenticated) this.lastExecutionVerification = null;
+      (!this.requireChatGptAuth || signedInWithChatGpt(loginStatus));
+    if (!authenticated || !executionAvailable)
+      this.lastExecutionVerification = null;
     let executionVerified = this.lastExecutionVerification?.verified ?? null;
     let executionProbeDetail = this.lastExecutionVerification?.detail ?? null;
     if (
@@ -828,36 +843,44 @@ export class LocalCodexCliAdapter {
       const isolationArgs = this.isolateUserConfig
         ? ["--ignore-user-config", "--ignore-rules"]
         : [];
-      const executionResult = await runCapture(
-        launcher.command,
-        [
-          ...launcher.prefix,
-          ...this.commandPrefix,
-          "-c",
-          'model_reasoning_effort="low"',
-          "--sandbox",
-          "read-only",
-          "--ask-for-approval",
-          "never",
-          "--cd",
-          this.allowedRoots[0],
-          "exec",
-          "--json",
-          "--color",
-          "never",
-          "--ephemeral",
-          ...isolationArgs,
-          "--skip-git-repo-check",
-          "-",
-        ],
-        {
-          spawnImpl: this.spawnImpl,
-          env: this.env,
-          cwd: this.allowedRoots[0],
-          input: "Reply with exactly: CODEX_WORK_PLATFORM_PROBE_OK",
-          timeoutMs: Number(options.executionTimeoutMs ?? 120_000),
-        },
+      const probeRoot = fs.mkdtempSync(
+        path.join(os.tmpdir(), "cwp-execution-check-"),
       );
+      let executionResult;
+      try {
+        executionResult = await runCapture(
+          launcher.command,
+          [
+            ...launcher.prefix,
+            ...this.commandPrefix,
+            "-c",
+            'model_reasoning_effort="low"',
+            "--sandbox",
+            "read-only",
+            "--ask-for-approval",
+            "never",
+            "--cd",
+            probeRoot,
+            "exec",
+            "--json",
+            "--color",
+            "never",
+            "--ephemeral",
+            ...isolationArgs,
+            "--skip-git-repo-check",
+            "-",
+          ],
+          {
+            spawnImpl: this.spawnImpl,
+            env: this.env,
+            cwd: probeRoot,
+            input: "Reply with exactly: CODEX_WORK_PLATFORM_PROBE_OK",
+            timeoutMs: Number(options.executionTimeoutMs ?? 120_000),
+          },
+        );
+      } finally {
+        fs.rmSync(probeRoot, { recursive: true, force: true, maxRetries: 3 });
+      }
       const events = executionResult.stdout
         .split(/\r?\n/)
         .map((line) => {
@@ -871,7 +894,18 @@ export class LocalCodexCliAdapter {
       executionVerified =
         executionResult.code === 0 &&
         !executionResult.error &&
-        events.some((event) => event.type === "turn.completed") &&
+        events.findLast((event) =>
+          ["turn.started", "turn.completed", "turn.failed"].includes(
+            event.type,
+          ),
+        )?.type === "turn.completed" &&
+        events
+          .findLast(
+            (event) =>
+              event.type === "item.completed" &&
+              event.item?.type === "agent_message",
+          )
+          ?.item.text?.trim() === "CODEX_WORK_PLATFORM_PROBE_OK" &&
         !events.some((event) => event.type === "turn.failed");
       if (!executionVerified)
         executionProbeDetail = sanitizeSummary(
@@ -1264,6 +1298,7 @@ export class LocalCodexCliAdapter {
       const event = parseCodexJsonLine(line);
       if (!event) continue;
       if (event.threadId) task.threadId = event.threadId;
+      if (event.type === "turn.started") task.sawTurnCompleted = false;
       if (event.type === "turn.completed") task.sawTurnCompleted = true;
       if (["turn.failed", "protocol.invalid_json"].includes(event.type))
         task.protocolFailed = true;
@@ -1281,6 +1316,7 @@ export class LocalCodexCliAdapter {
       task.stdoutBuffer = "";
       if (event) {
         if (event.threadId) task.threadId = event.threadId;
+        if (event.type === "turn.started") task.sawTurnCompleted = false;
         if (event.type === "turn.completed") task.sawTurnCompleted = true;
         if (["turn.failed", "protocol.invalid_json"].includes(event.type))
           task.protocolFailed = true;

@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-31
+
+- Enforce idle and absolute session limits on the managed workstation. Clear
+  previous views on handoff and check access during downloads.
+- Filter requests by project, stage, requester, ID or title. Filter audit
+  events by action, keyword and UTC dates. Auditors can export a separate
+  receipt and reproduce pilot statistics offline from a verified ledger.
+- Reconcile the ledger with local tasks, decisions, role assignments and
+  stored results. Verify restored data before use and revoke outstanding grants.
+- Replay managed text patches on a disposable baseline and check resulting
+  file hashes before presenting the result. Reject incomplete model output.
+- Prevent unintended replay of incomplete workflow history after restart.
+  Renew expired result reviews without rerunning work. Reject conflicting
+  requests that reuse an idempotency key. Append durable events incrementally.
+- Keep personal installation checks local by default, choose available
+  loopback ports and provide a Linux installer. Check live execution only
+  when requested or dispatching work. Report App Server disconnects.
+- Test managed backend coverage and verify every extracted release archive.
+
 ## [1.2.0] - 2026-12-27
 
 - Add a separate managed ZIP for one controlled workstation. Local identities
@@ -70,7 +89,8 @@
   verification.
 - English-first interface with a switchable Chinese locale.
 
-[Unreleased]: https://github.com/VELIR5/codex-work-platform/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/VELIR5/codex-work-platform/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/VELIR5/codex-work-platform/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/VELIR5/codex-work-platform/compare/v1.1.2...v1.2.0
 [1.1.2]: https://github.com/VELIR5/codex-work-platform/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/VELIR5/codex-work-platform/compare/v1.1.0...v1.1.1

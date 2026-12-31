@@ -10,13 +10,12 @@ import {
 } from "./policy.mjs";
 import { transaction, expireJobs } from "./store.mjs";
 import { sha256 } from "./audit.mjs";
+import { fingerprint, verifyEvidence } from "./evidence.mjs";
 import { snapshot } from "./snapshot.mjs";
 import { isolatedCopy } from "./workspace.mjs";
 const now = () => new Date().toISOString();
 const expires = (minutes) =>
   new Date(Date.now() + minutes * 60000).toISOString();
-const fingerprint = (request, folder, policy, tree) =>
-  sha256(JSON.stringify({ request, folder, policy, tree }));
 
 export function jobService(store, runner) {
   const { db, root, policy, log } = store;
@@ -133,6 +132,7 @@ export function jobService(store, runner) {
       409,
     );
     const approved = input.decision === "approve";
+    verifyEvidence(db, store.instance, policy, id);
     if (job.stage === "review" && approved) {
       requireCondition(
         job.resultHash === sha256(job.output),
@@ -234,6 +234,7 @@ export function jobService(store, runner) {
       409,
     );
     requireCondition(!active, "EXECUTION_BUSY", 409);
+    verifyEvidence(db, store.instance, policy, id);
     requireCondition(policy.workspaceId, "WORKSPACE_BINDING_REQUIRED", 403);
     const request = validateJob(JSON.parse(job.request).input, policy);
     const approval = db
@@ -248,9 +249,7 @@ export function jobService(store, runner) {
     );
     const { cwd, tree } = validateTree(job, request);
     const when = now();
-    const count = db
-      .prepare("SELECT count(*) AS n FROM jobs WHERE started>=?")
-      .get(when.slice(0, 10)).n;
+    const count = startsToday(db, when);
     requireCondition(count < policy.dailyRuns, "DAILY_LIMIT", 429);
     requireCondition(job.expires > when, "APPROVAL_EXPIRED", 409);
     transaction(db, () => {
@@ -353,6 +352,7 @@ export function jobService(store, runner) {
       403,
     );
     requireCondition(job.output, "PATCH_NOT_FOUND", 404);
+    verifyEvidence(db, store.instance, policy, id);
     requireCondition(
       job.resultHash === sha256(job.output),
       "RESULT_INVALID",
@@ -378,4 +378,12 @@ export function jobService(store, runner) {
       }
     },
   };
+}
+
+export function startsToday(db, when = now()) {
+  return db
+    .prepare(
+      "SELECT COUNT(*) AS n FROM audit WHERE json_extract(payload,'$.action')='EXECUTION_STARTED' AND json_extract(payload,'$.time')>=? AND json_extract(payload,'$.time')<=?",
+    )
+    .get(when.slice(0, 10), when.slice(0, 10) + "T23:59:59.999Z").n;
 }

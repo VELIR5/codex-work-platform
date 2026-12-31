@@ -42,7 +42,15 @@ export function sensitiveDirectory(
 ) {
   const resolved = safetyPath(candidate).toLowerCase();
   const normalizedHome = safetyPath(home).toLowerCase();
-  const forbidden = [path.join(normalizedHome, ".codex").toLowerCase()];
+  const forbidden = [
+    ".codex",
+    ".ssh",
+    ".aws",
+    ".gnupg",
+    ".kube",
+    ".azure",
+    ".docker",
+  ].map((name) => path.join(normalizedHome, name).toLowerCase());
   if (platform === "win32")
     forbidden.push(
       path.resolve(env.SystemRoot || "C:\\Windows").toLowerCase(),
@@ -62,12 +70,10 @@ export function sensitiveDirectory(
       "/private/var/db",
       "/private/system",
       "/private/library",
-      path.join(normalizedHome, ".ssh").toLowerCase(),
-      path.join(normalizedHome, ".aws").toLowerCase(),
-      path.join(normalizedHome, ".gnupg").toLowerCase(),
       path.join(normalizedHome, "library", "keychains").toLowerCase(),
     );
   return (
+    resolved === normalizedHome ||
     forbidden.some((root) => pathWithinRoot(resolved, root, platform)) ||
     (platform !== "win32" && resolved === path.parse(resolved).root) ||
     (platform === "win32" && /^[a-z]:\\?$/.test(resolved))
@@ -78,9 +84,14 @@ export function safeDirectoryName(value) {
   const normalized = String(value ?? "")
     .trim()
     .replace(/[<>:"/\\|?*\x00-\x1F]/g, "-")
-    .replace(/[. ]+$/g, "")
-    .slice(0, 80);
-  if (!normalized || normalized === "." || normalized === "..")
+    .slice(0, 80)
+    .replace(/[. ]+$/g, "");
+  if (
+    !normalized ||
+    normalized === "." ||
+    normalized === ".." ||
+    /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(normalized)
+  )
     throw Error("PROJECT_DIRECTORY_NAME_INVALID");
   return normalized;
 }

@@ -24,7 +24,7 @@ relevant files to the model service. No third-party API key is required.
 
 ## Requirements
 
-- Windows 10/11 or macOS arm64;
+- Windows 10/11 x64, macOS arm64 or Linux x64
 - [Node.js 22.5 or newer](https://nodejs.org/en/download);
 - the [current Codex CLI](https://learn.chatgpt.com/docs/codex/cli);
 - an official ChatGPT/Codex account signed in with `codex login`.
@@ -50,15 +50,28 @@ Download the macOS archive from the [latest release](https://github.com/VELIR5/c
 In Terminal, open the download folder and run the following commands.
 
 ```bash
-mkdir -p codex-work-platform-v1.2.0 &&
-  tar -xzf codex-work-platform-v1.2.0-macos-arm64.tar.gz -C codex-work-platform-v1.2.0 &&
-  cd codex-work-platform-v1.2.0 &&
+mkdir -p codex-work-platform-v1.2.1 &&
+  tar -xzf codex-work-platform-v1.2.1-macos-arm64.tar.gz -C codex-work-platform-v1.2.1 &&
+  cd codex-work-platform-v1.2.1 &&
   chmod +x ./install-macos.command &&
   CWP_START=1 ./install-macos.command
 ```
 
+### Linux x64
+
+Download the `linux-x64.tar.gz` file and its `.sha256` sidecar from the [latest release](https://github.com/VELIR5/codex-work-platform/releases/latest).
+Run these commands in the download folder.
+
+```bash
+sha256sum -c codex-work-platform-v1.2.1-linux-x64.tar.gz.sha256 &&
+  mkdir codex-work-platform-v1.2.1-linux &&
+  tar -xzf codex-work-platform-v1.2.1-linux-x64.tar.gz -C codex-work-platform-v1.2.1-linux &&
+  cd codex-work-platform-v1.2.1-linux &&
+  CWP_START=1 sh ./install-linux.sh
+```
+
 The browser opens when the workbench is ready. Keep the launcher window open
-while using it; press `Ctrl+C` or close that window to stop the service.
+while using it. Press `Ctrl+C` or close that window to stop the service.
 
 The installer keeps the application, data, workspace, and backups separate.
 See the [user guide](docs/user-guide.md) for exact locations and lifecycle
@@ -72,7 +85,8 @@ commands.
 4. Dispatch the workflow and handle any approval requests.
 5. Review progress, artifacts, events, and conversations in **Activity**.
 
-The first environment check performs a real read-only test and may take up to
+Setup checks the local environment. **Verify environment** sends a real test
+prompt in an empty temporary directory. This can consume quota and take up to
 two minutes. If App Server is unavailable but Local Codex CLI is ready, the
 workbench selects the local CLI automatically.
 

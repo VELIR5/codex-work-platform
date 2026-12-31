@@ -1,3 +1,4 @@
+import { auditNames } from "./audit-labels.mjs";
 const $ = (id) => document.getElementById(id);
 let zh = !navigator.language || navigator.language.startsWith("zh");
 try {
@@ -99,49 +100,72 @@ const copy = {
   outcome: ["结果", "Outcome"],
   verify: ["校验记录", "Verify ledger"],
   download: ["导出 NDJSON", "Export NDJSON"],
+  report: ["试点统计", "Pilot report"],
   hash: ["校验值", "Digest"],
   filter: ["筛选", "Filter"],
 };
 const t = (k) => (Object.hasOwn(copy, k) ? tr(...copy[k]) : k);
-const auditNames = {
-  CONTENT_ARCHIVED: "清理任务内容",
-  INSTALL: "初始化",
-  SESSION_OPENED: "登录",
-  SESSION_CLOSED: "退出",
-  PRINCIPAL_ADDED: "添加身份",
-  KEY_ROTATED: "轮换密钥",
-  KEY_REVOKED: "撤销密钥",
-  SERVICE_STARTED: "服务启动",
-  SERVICE_STOPPED: "服务停止",
-  PROJECT_REGISTERED: "登记项目",
-  JOB_REQUESTED: "提交申请",
-  JOB_READ: "查看详情",
-  JOB_WITHDRAWN: "撤回申请",
-  REQUEST_REVIEWED: "审批任务",
-  RESULT_REVIEWED: "验收结果",
-  REQUEST_DENIED: "请求被拒",
-  EXECUTION_STARTED: "开始执行",
-  EXECUTION_FINISHED: "结束执行",
-  STOP_REQUESTED: "请求停止",
-  EXECUTION_INTERRUPTED: "执行中断",
-  POLICY_APPLIED: "更新策略",
-  POLICY_INVALIDATED: "策略变更失效",
-  APPROVAL_EXPIRED: "授权过期",
-  CLI_CHECKED: "环境检查",
-  AUDIT_EXPORTED: "导出审计",
-  BACKUP_STARTED: "开始备份",
-  BACKUP_VERIFIED: "备份校验",
-  BACKUP_RESTORED: "恢复备份",
-  SESSION_REPLACED: "会话交接",
-  SESSION_EXPIRED: "会话过期",
-  APPROVAL_REVOKED: "审批已撤销",
-  PATCH_EXPORTED: "导出补丁",
-};
 const auditLabel = (key) =>
   zh && Object.hasOwn(auditNames, key)
     ? auditNames[key]
     : key.replaceAll("_", " ").toLowerCase();
 const errorCopy = {
+  FILTER_INVALID: [
+    "请检查筛选条件和起止日期。",
+    "Check the filters and date range.",
+  ],
+  IDENTITY_EVIDENCE_MISMATCH: [
+    "身份与审计记录不一致，请保留现场并联系管理员。",
+    "Identity records differ from the ledger. Preserve the data and contact an administrator.",
+  ],
+  AUDIT_CHAIN_INVALID: [
+    "审计记录校验未通过，请保留数据并核对独立回执。",
+    "Audit verification failed. Preserve the data and check the external receipt.",
+  ],
+  AUDIT_RECEIPT_INVALID: [
+    "导出回执不完整，请重新导出。",
+    "Incomplete export receipt. Try exporting again.",
+  ],
+  SNAPSHOT_REGULAR_FILES_ONLY: [
+    "请在独立副本中使用普通文件，移除硬链接和特殊文件。",
+    "Use ordinary files in a separate copy. Remove hard links and special files.",
+  ],
+  CHANGE_LIMIT: [
+    "改动超过 100 个文件，请拆分申请。",
+    "More than 100 files changed. Split the request.",
+  ],
+  CLI_INCOMPLETE: [
+    "模型未提供完整结果，请核对运行状态后重新申请。",
+    "No complete response. Review the status before resubmitting.",
+  ],
+  CLI_PROTOCOL_INVALID: [
+    "未能识别 Codex 输出，请检查 CLI 版本。",
+    "Unexpected Codex output. Check the CLI version.",
+  ],
+  CLI_UNAVAILABLE: [
+    "无法启动 Codex CLI，请检查安装和路径。",
+    "Could not start Codex CLI. Check the installation and PATH.",
+  ],
+  CLI_UPDATE_REQUIRED: [
+    "请更新 Codex CLI 后再执行。",
+    "Update Codex CLI before running a task.",
+  ],
+  AUDIT_UNAVAILABLE: [
+    "无法写入审计记录，请联系管理员检查本机存储。",
+    "Cannot write the audit log. Ask your administrator to check local storage.",
+  ],
+  SERVICE_ERROR: [
+    "本机服务暂时不可用，请检查运行窗口及审计记录。",
+    "Local service unavailable. Check the service console and audit log.",
+  ],
+  WORKSPACE_CHANGED: [
+    "只读任务修改了临时副本，结果已阻止。",
+    "A read-only task changed the temporary copy. The result was blocked.",
+  ],
+  JOB_EVIDENCE_MISMATCH: [
+    "任务与审计记录不一致。请保留现场，联系管理员核对备份和独立回执。",
+    "Task evidence differs from the audit log. Preserve the data and contact your administrator.",
+  ],
   INVALID_LOGIN: ["身份标识或密钥不正确。", "Check your identity and key."],
   GIT_REQUIRED: [
     "请安装 Git 并检查受控目录的权限。",
@@ -238,15 +262,17 @@ const errorCopy = {
   ],
 };
 const message = (e) =>
-  errorCopy[e.message] ? tr(...errorCopy[e.message]) : e.message;
+  Object.hasOwn(errorCopy, e.message) ? tr(...errorCopy[e.message]) : e.message;
 let auth = "",
   context = null,
   view = "",
   epoch = 0,
   stage = "",
+  jobProject = "",
+  jobQuery = "",
   offset = 0,
   auditBefore = [],
-  search = "",
+  auditFilters = {},
   toastTimer,
   refreshTimer,
   expiryTimer;
@@ -377,15 +403,21 @@ function modal(title, ...nodes) {
 }
 function clearSession() {
   clearTimeout(idleTimer);
+  clearTimeout(activityTimer);
+  activityTimer = null;
+  lastActivitySent = 0;
+  idleDeadline = 0;
   clearInterval(sessionCheck);
   epoch++;
   auth = "";
   context = null;
   view = "";
   stage = "";
+  jobProject = "";
+  jobQuery = "";
   offset = 0;
   auditBefore = [];
-  search = "";
+  auditFilters = {};
   clearTimeout(expiryTimer);
   clearTimeout(refreshTimer);
   clearTimeout(toastTimer);
@@ -422,6 +454,7 @@ async function api(path, body, key, download = false) {
       method: body === undefined ? "GET" : "POST",
       cache: "no-store",
       redirect: "error",
+      keepalive: path === "logout",
       signal: AbortSignal.timeout(download ? 120000 : 45000),
       headers: {
         ...(auth ? { authorization: "Bearer " + auth } : {}),
@@ -434,8 +467,15 @@ async function api(path, body, key, download = false) {
     if (auth !== original) throw new DOMException("Expired", "AbortError");
     throw Error("UNAVAILABLE");
   }
-  const payload =
-    download && response.ok ? await response.blob() : await response.json();
+  let payload;
+  try {
+    payload =
+      download && response.ok ? await response.blob() : await response.json();
+  } catch {
+    if (auth !== original) throw new DOMException("Expired", "AbortError");
+    if (original && response.status === 401) clearSession();
+    throw Error("UNAVAILABLE");
+  }
   if (auth !== original) throw new DOMException("Expired", "AbortError");
   if (!response.ok) {
     if (original && response.status === 401) clearSession();
@@ -446,6 +486,7 @@ async function api(path, body, key, download = false) {
         blob: payload,
         head: response.headers.get("x-audit-head"),
         count: response.headers.get("x-audit-count"),
+        fileHash: response.headers.get("x-audit-sha256"),
       }
     : payload;
 }
@@ -492,8 +533,10 @@ async function navigate(name) {
   if (name !== view) {
     offset = 0;
     stage = "";
+    jobProject = "";
+    jobQuery = "";
     auditBefore = [];
-    search = "";
+    auditFilters = {};
     content.replaceChildren();
   }
   view = name;
@@ -533,11 +576,20 @@ async function render() {
       return;
     }
     const data = await api(
-      "jobs?stage=" + encodeURIComponent(stage) + "&offset=" + offset,
+      "jobs?" +
+        new URLSearchParams({
+          stage,
+          offset,
+          project: jobProject,
+          q: jobQuery,
+        }),
     );
     if (current !== epoch) return;
     if (view === "projects") projectView(data.projects);
-    else taskView(data);
+    else {
+      offset = data.offset;
+      taskView(data);
+    }
   } catch (e) {
     if (current === epoch) fail(e);
     return;
@@ -673,6 +725,7 @@ function propose(projects, project) {
     prompt.value = drafts[presets.value];
     title.value = presets.selectedOptions[0].textContent;
     mode.value = "read-only";
+    mode.onchange();
   };
   const pair = div("split");
   pair.append(
@@ -710,6 +763,8 @@ function propose(projects, project) {
     delete data.preset;
     await api("jobs", { ...data, minutes: Number(data.minutes) }, key);
     stage = "";
+    jobProject = "";
+    jobQuery = "";
     offset = 0;
     return tr(
       "已提交，等待独立审批。",
@@ -727,12 +782,36 @@ function taskView({ jobs, projects, total, counts }) {
   }
   const metrics = div("metrics");
   for (const key of ["pending", "approved", "running", "review"]) {
-    const box = div("metric");
+    const box = button(
+      "",
+      () => {
+        stage = stage === key ? "" : key;
+        offset = 0;
+        return render();
+      },
+      "metric",
+    );
+    box.setAttribute("aria-pressed", String(stage === key));
     box.append(el("span", t(key)), el("b", counts[key] || 0));
     metrics.append(box);
   }
   const list = div("panel list"),
-    toolbar = div("toolbar");
+    toolbar = el("form", undefined, "toolbar job-filter");
+  const project = select("projectFilter", [
+    ["", tr("全部项目", "All projects")],
+    ...projects.map((p) => [p.id, p.title]),
+  ]);
+  project.required = false;
+  project.value = jobProject;
+  project.setAttribute("aria-label", tr("按项目筛选", "Filter by project"));
+  const query = input("jobQuery", 120, "search");
+  query.required = false;
+  query.placeholder = tr(
+    "标题、申请人或任务编号",
+    "Title, requester or task ID",
+  );
+  query.setAttribute("aria-label", query.placeholder);
+  query.value = jobQuery;
   const filter = select(
     "stage",
     [
@@ -753,12 +832,37 @@ function taskView({ jobs, projects, total, counts }) {
   filter.setAttribute("aria-label", tr("筛选状态", "Filter by stage"));
   filter.required = false;
   filter.value = stage;
-  filter.onchange = () => {
+  const apply = () => {
     stage = filter.value;
+    jobProject = project.value;
+    jobQuery = query.value.trim();
     offset = 0;
     void render();
   };
-  toolbar.append(el("h3", tr("任务记录", "Requests") + " · " + total), filter);
+  filter.onchange = project.onchange = apply;
+  toolbar.onsubmit = (event) => {
+    event.preventDefault();
+    apply();
+  };
+  toolbar.append(
+    el("h3", tr("任务记录", "Requests") + " · " + total),
+    project,
+    filter,
+    query,
+    el("button", t("filter"), "secondary"),
+  );
+  if (stage || jobProject || jobQuery)
+    toolbar.append(
+      button(
+        tr("重置", "Clear"),
+        () => {
+          stage = jobProject = jobQuery = "";
+          offset = 0;
+          return render();
+        },
+        "plain",
+      ),
+    );
   list.append(toolbar);
   for (const job of jobs) {
     const row = button("", () => openJob(job.id, projects), "row");
@@ -784,11 +888,11 @@ function taskView({ jobs, projects, total, counts }) {
   if (!jobs.length)
     list.append(
       empty(
-        stage
+        stage || jobProject || jobQuery
           ? tr("当前筛选没有结果", "No matching requests")
           : tr("暂无任务", "No requests yet"),
-        stage
-          ? tr("可切换为全部状态。", "Try all stages.")
+        stage || jobProject || jobQuery
+          ? tr("调整筛选条件或重置后再试。", "Change or clear the filters.")
           : operator
             ? projects.length
               ? tr(
@@ -880,8 +984,8 @@ async function openJob(id, projects) {
         el(
           "p",
           tr(
-            "回答超过 32,000 字符，已截断。请在验收前补充核对。",
-            "Answer truncated at 32,000 characters. Check evidence before acceptance.",
+            "回答超过 32,000 字符，已截断。请退回并缩小申请范围。",
+            "Answer truncated at 32,000 characters. Return it and narrow the scope.",
           ),
           "warn",
         ),
@@ -985,6 +1089,7 @@ async function openJob(id, projects) {
       ["approve", first ? t("approve") : t("accept")],
       ["reject", first ? t("reject") : t("return")],
     ]);
+    if (job.output?.truncated) decision.options[1].disabled = true;
     form.append(
       el(
         "p",
@@ -1045,8 +1150,8 @@ async function openJob(id, projects) {
             if (
               !confirm(
                 tr(
-                  "确定撤回或停止任务？已写入的文件会保留。",
-                  "Withdraw or stop? Existing changes will remain.",
+                  "确定撤回或停止任务？临时副本中的修改不会交付。",
+                  "Withdraw or stop? Changes in the scratch copy will be discarded.",
                 ),
               )
             )
@@ -1142,32 +1247,40 @@ function policyView() {
   content.replaceChildren(block);
 }
 async function downloadLedger() {
-  const { blob, head, count } = await api(
+  const original = auth;
+  const { blob, head, count, fileHash } = await api(
     "audit/export",
     undefined,
     null,
     true,
   );
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    await blob.arrayBuffer(),
-  );
-  if (context?.actor.role !== "auditor") return;
-  const fileHash = Array.from(new Uint8Array(digest), (v) =>
-    v.toString(16).padStart(2, "0"),
-  ).join("");
+  if (auth !== original || context?.actor.role !== "auditor") return;
+  if (
+    !/^[a-f0-9]{64}$/.test(fileHash) ||
+    !/^[a-f0-9]{64}$/.test(head) ||
+    !Number.isSafeInteger(Number(count)) ||
+    Number(count) < 1
+  )
+    throw Error("AUDIT_RECEIPT_INVALID");
+  const receipt = {
+    instance: context.instance,
+    sequence: Number(count),
+    hash: head,
+    fileSha256: fileHash,
+  };
   const link = el("a");
   link.href = URL.createObjectURL(blob);
   link.download = "audit-" + context.instance + "-" + count + ".ndjson";
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 15000);
+  const receiptName = link.download.replace(".ndjson", ".receipt.json");
   modal(
     tr("导出回执", "Export receipt"),
     el(
       "p",
       tr(
-        "请将末条摘要另外保存在受控位置，用于离线校验记录。导出包含全部记录，不受筛选影响。",
-        "Store the final record digest separately for offline verification. Exports include the entire ledger regardless of filters.",
+        "请将回执另存到独立受控位置。离线校验会核对实例、记录数、末条摘要和完整文件。导出包含全部记录，不受筛选影响。",
+        "Keep the receipt separately. Offline verification checks the instance, count, last record digest and file bytes. Exports include the entire ledger regardless of filters.",
       ),
       "info",
     ),
@@ -1176,19 +1289,128 @@ async function downloadLedger() {
       [tr("末条摘要", "Last record digest"), head],
       [tr("文件 SHA-256", "File SHA-256"), fileHash],
     ]),
+    button(
+      tr("保存回执", "Save receipt"),
+      () => {
+        if (auth !== original) return;
+        const save = el("a");
+        save.href = URL.createObjectURL(
+          new Blob([JSON.stringify(receipt, null, 2) + "\n"], {
+            type: "application/json",
+          }),
+        );
+        save.download = receiptName;
+        save.click();
+        setTimeout(() => URL.revokeObjectURL(save.href), 15000);
+      },
+      "",
+    ),
     el(
       "pre",
       "node --experimental-sqlite managed/cli.mjs verify-audit --file " +
         link.download +
-        " --sha256 " +
-        head,
+        " --receipt " +
+        receiptName,
     ),
+  );
+}
+async function showReport(from, to) {
+  const current = epoch;
+  const { report } = await api(
+    "audit/report?" + new URLSearchParams({ from, to }),
+  );
+  if (current !== epoch) return;
+  const stats = div("report-stats");
+  const seconds = report.medianDecisionMs / 1000;
+  const duration =
+    report.medianDecisionMs === null
+      ? "—"
+      : seconds < 60
+        ? seconds.toFixed(1) + tr(" 秒", " s")
+        : (seconds / 60).toFixed(1) + tr(" 分钟", " min");
+  for (const [title, value] of [
+    [tr("申请总数", "Requests"), report.requests],
+    [tr("已启动", "Started"), report.started],
+    [
+      tr("验收通过率", "Acceptance"),
+      report.acceptancePercent === null ? "—" : report.acceptancePercent + "%",
+    ],
+    [tr("审批等待中位数", "Median wait"), duration],
+  ]) {
+    const cell = div("");
+    cell.append(el("small", title), el("b", value));
+    stats.append(cell);
+  }
+  const chart = div("report-breakdown");
+  for (const [stage, n] of Object.entries(report.outcomes)) {
+    if (!n) continue;
+    const bar = el("progress");
+    bar.max = report.requests;
+    bar.value = n;
+    bar.setAttribute("aria-label", t(stage));
+    chart.append(el("span", t(stage)), bar, el("code", n));
+  }
+  const period =
+    !from && !to
+      ? tr("全部申请", "All submissions")
+      : [from || tr("最早", "First"), to || tr("至今", "Latest")].join(" – ");
+  const text = tr(
+    "按提交日期（UTC）统计，截至第 " +
+      report.sequence +
+      " 条记录。包括日期范围外的后续处理。关键词和操作筛选不参与统计。",
+    "Grouped by submission date in UTC through entry " +
+      report.sequence +
+      ". Includes later decisions. Keyword and action filters do not apply.",
+  );
+  const items = [
+    [
+      tr("审批通过 / 拒绝", "Approved / rejected"),
+      report.approvals + " / " + report.rejections,
+    ],
+    [
+      tr("通过验收 / 已完成复核", "Accepted / reviewed"),
+      report.outcomes.accepted + " / " + report.reviewed,
+    ],
+    [tr("等待时间样本数", "Timed decisions"), report.waitSamples],
+    [tr("剔除的异常时间", "Clock anomalies excluded"), report.clockAnomalies],
+  ];
+  const info = el("p", text, "info");
+  const save = button(
+    tr("保存统计 JSON", "Save report JSON"),
+    () => {
+      const link = el("a");
+      link.href = URL.createObjectURL(
+        new Blob([JSON.stringify(report, null, 2) + "\n"], {
+          type: "application/json",
+        }),
+      );
+      link.download = "audit-report-" + report.sequence + ".json";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 15000);
+    },
+    "",
+  );
+  modal(
+    t("report"),
+    el("strong", period),
+    info,
+    stats,
+    chart,
+    pairList(items),
+    el(
+      "small",
+      tr(
+        "等待时间从提交至首次批准或拒绝。验收通过率仅计入已通过或退回的结果。无样本时显示横线。",
+        "Wait runs from submission to approval or rejection. Acceptance counts accepted and returned results only. A dash means no sample.",
+      ),
+    ),
+    save,
   );
 }
 async function auditView(current) {
   const before = auditBefore.at(-1) || "";
   const data = await api(
-    "audit?before=" + before + "&filter=" + encodeURIComponent(search),
+    "audit?" + new URLSearchParams({ before, ...auditFilters }),
   );
   if (current !== epoch) return;
   actions.append(
@@ -1199,8 +1421,8 @@ async function auditView(current) {
         el(
           "p",
           tr(
-            "当前记录按序连接。请与独立留存的回执核对。",
-            "The current chain is consistent. Compare it with your external receipt.",
+            "记录顺序及关联任务校验通过。请与独立留存的回执核对。",
+            "The ledger and linked task records passed verification. Compare with an independently stored receipt.",
           ),
           "info",
         ),
@@ -1211,22 +1433,73 @@ async function auditView(current) {
       );
     }),
   );
-  if (context.actor.role === "auditor")
-    actions.append(button(t("download"), downloadLedger, ""));
   const list = div("panel list");
-  const toolbar = el("form", undefined, "toolbar");
+  const toolbar = el("form", undefined, "toolbar audit-filter");
   const filter = input("search", 80, "search");
   filter.required = false;
-  filter.value = search;
+  filter.value = auditFilters.filter || "";
   filter.placeholder = tr(
     "身份、操作、对象或摘要",
     "Actor, action, resource or digest",
   );
   filter.setAttribute("aria-label", t("filter"));
-  toolbar.append(filter, el("button", t("filter"), "secondary"));
+  const choices = Object.keys(auditNames)
+    .map((key) => [key, auditLabel(key)])
+    .sort((a, b) => a[1].localeCompare(b[1], zh ? "zh-CN" : "en"));
+  const action = select("action", [
+    ["", tr("全部操作", "All actions")],
+    ...choices,
+  ]);
+  action.required = false;
+  action.value = auditFilters.action || "";
+  const from = input("from", 10, "date"),
+    to = input("to", 10, "date");
+  from.required = to.required = false;
+  from.value = auditFilters.from || "";
+  to.value = auditFilters.to || "";
+  if (context.actor.role === "auditor") {
+    actions.append(
+      button(t("report"), () => {
+        if (toolbar.reportValidity()) return showReport(from.value, to.value);
+      }),
+      button(t("download"), downloadLedger, ""),
+    );
+  }
+  from.onchange = () => {
+    to.min = from.value;
+  };
+  to.onchange = () => {
+    from.max = to.value;
+  };
+  from.onchange();
+  to.onchange();
+  toolbar.append(
+    field(tr("关键词", "Keyword"), filter),
+    field(t("action"), action),
+    field(tr("开始日期 (UTC)", "From (UTC)"), from),
+    field(tr("结束日期 (UTC)", "To (UTC)"), to),
+    el("button", t("filter"), "secondary"),
+  );
+  if (Object.values(auditFilters).some(Boolean))
+    toolbar.append(
+      button(
+        tr("重置", "Clear"),
+        () => {
+          auditFilters = {};
+          auditBefore = [];
+          return render();
+        },
+        "plain",
+      ),
+    );
   toolbar.onsubmit = (e) => {
     e.preventDefault();
-    search = filter.value.trim();
+    auditFilters = {
+      filter: filter.value.trim(),
+      action: action.value,
+      from: from.value,
+      to: to.value,
+    };
     auditBefore = [];
     void render();
   };
@@ -1312,6 +1585,8 @@ $("login").onsubmit = async (event) => {
     auth = session.token;
     context = await api("policy");
     switches?.postMessage("switch");
+    idleLimit = session.idleMs;
+    lastActivitySent = Date.now();
     resetIdle();
     form.reset();
     $("access").hidden = true;
@@ -1344,13 +1619,59 @@ if (switches)
   switches.onmessage = () => {
     if (auth) clearSession();
   };
-let idleTimer;
+let idleTimer,
+  activityTimer,
+  idleDeadline = 0,
+  idleLimit = 300000,
+  lastActivitySent = 0;
+function expired() {
+  return (
+    auth &&
+    context &&
+    (Date.now() >= context.expires ||
+      (idleDeadline && Date.now() >= idleDeadline))
+  );
+}
 function resetIdle() {
+  if (!auth || !context) return;
+  if (expired()) {
+    lock();
+    return;
+  }
   clearTimeout(idleTimer);
-  if (auth) idleTimer = setTimeout(lock, 300000);
+  idleDeadline = Date.now() + idleLimit;
+  idleTimer = setTimeout(lock, idleLimit);
+}
+function userActivity(event) {
+  if (!event.isTrusted || !auth || !context) return;
+  resetIdle();
+  if (!auth || activityTimer) return;
+  const original = auth;
+  activityTimer = setTimeout(
+    async () => {
+      activityTimer = null;
+      if (auth !== original) return;
+      if (expired()) {
+        lock();
+        return;
+      }
+      lastActivitySent = Date.now();
+      try {
+        await api("session/activity", {});
+      } catch (e) {
+        if (auth === original) clearSession();
+        fail(e);
+      }
+    },
+    Math.max(0, 10000 - (Date.now() - lastActivitySent)),
+  );
 }
 async function checkSession() {
   if (!auth) return;
+  if (expired()) {
+    lock();
+    return;
+  }
   const original = auth;
   try {
     await api("policy");
@@ -1363,7 +1684,7 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) void checkSession();
 });
 for (const type of ["pointerdown", "keydown", "wheel", "touchstart"])
-  window.addEventListener(type, resetIdle, { passive: true });
+  window.addEventListener(type, userActivity, { passive: true, capture: true });
 function lock() {
   if (!auth) return;
   const request = api("logout", {}).catch(() => {});

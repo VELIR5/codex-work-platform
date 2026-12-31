@@ -3,8 +3,8 @@
 独立第三方软件，由 VELIR5 开发。Independent third-party software by VELIR5.
 No affiliation with or endorsement by OpenAI.
 
-[中文部署说明](https://github.com/VELIR5/codex-work-platform/blob/v1.2.0/docs/managed.zh-CN.md) ·
-[Administrator guide](https://github.com/VELIR5/codex-work-platform/blob/v1.2.0/docs/managed.md)
+[中文部署说明](https://github.com/VELIR5/codex-work-platform/blob/v1.2.1/docs/managed.zh-CN.md) ·
+[Administrator guide](https://github.com/VELIR5/codex-work-platform/blob/v1.2.1/docs/managed.md)
 
 本包供一台受控电脑使用。解压后先读 `docs/managed.zh-CN.md` 和 `docs/acceptance.md`。
 项目记录和审计保存在客户电脑。运行任务时，指令和相关文件内容可能发送给 OpenAI。

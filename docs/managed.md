@@ -1,6 +1,6 @@
 # Codex Work Platform · Managed workstation
 
-[中文部署指南](managed.zh-CN.md) · [Acceptance record](acceptance.md) · [Release](https://github.com/VELIR5/codex-work-platform/releases/tag/v1.2.0)
+[中文部署指南](managed.zh-CN.md) · [Acceptance record](acceptance.md) · [Release](https://github.com/VELIR5/codex-work-platform/releases/tag/v1.2.1)
 
 Independent third-party software by VELIR5, without OpenAI affiliation or endorsement.
 This edition supports a single controlled computer, one authorized operator, separate reviewers and local auditors.
@@ -12,13 +12,13 @@ Use a maintained Node.js 22.17+ or 24.x release, Git and a modern browser.
 Download the managed ZIP and matching checksum. On Windows compare the two hashes in PowerShell.
 
 ```powershell
-(Get-FileHash -LiteralPath .\codex-work-platform-v1.2.0-managed.zip -Algorithm SHA256).Hash.ToLower()
-Get-Content -LiteralPath .\codex-work-platform-v1.2.0-managed.zip.sha256
+(Get-FileHash -LiteralPath .\codex-work-platform-v1.2.1-managed.zip -Algorithm SHA256).Hash.ToLower()
+Get-Content -LiteralPath .\codex-work-platform-v1.2.1-managed.zip.sha256
 ```
 
-On macOS or Linux run `shasum -a 256 -c codex-work-platform-v1.2.0-managed.zip.sha256`.
+On macOS or Linux run `shasum -a 256 -c codex-work-platform-v1.2.1-managed.zip.sha256`.
 Check the GitHub release digest. If GitHub CLI is available, check the provenance online with
-`gh attestation verify codex-work-platform-v1.2.0-managed.zip --repo VELIR5/codex-work-platform`.
+`gh attestation verify codex-work-platform-v1.2.1-managed.zip --repo VELIR5/codex-work-platform`.
 Stop on mismatch. Extract into a new application directory. From that directory run the following.
 
 ```text
@@ -33,7 +33,7 @@ As `reviewer`, check the scope, approve and record a reason. Switch back to the 
 to start. The demo produces a clearly marked synthetic result without contacting a model.
 As reviewer, verify the result and changes. Acceptance enables the original requester to export
 the patch. As `auditor`, filter for REVIEWED, verify the ledger and download all events.
-Store the last record digest separately. Press Ctrl+C for cleanup. Browser downloads persist.
+Select **Save receipt** and keep the JSON separately. Press Ctrl+C for cleanup. Browser downloads persist.
 After an abnormal exit, inspect the temporary directory for remnants.
 
 ## Set up a controlled installation
@@ -91,12 +91,35 @@ node --experimental-sqlite managed/cli.mjs serve --data ../pilot/data
 ```
 
 Inspect `result.preflight`, `integrity`, `roles`, `workspaceBound` and `cli`. The top-level
-`ok` reports command completion. Preflight makes no model call. The default URL is
+`ok` reports command completion by default. Add `--strict true` to `doctor` for a
+nonzero exit when preflight fails. Preflight makes no model call. The default URL is
 `http://127.0.0.1:19838`. Add `--port 19839` to serve on another loopback port.
 The next successful login invalidates the previous session. Lock and confirm the login
-form before each handoff. Browser auto-lock triggers after roughly five idle minutes and
-may be delayed when suspended. Sign-out leaves an active task running. Operators can
+form before each handoff. The server expires access after five idle minutes or at the
+absolute deadline, whichever comes first. Polling cannot renew access. A suspended
+browser may clear the screen later. Sign-out leaves an active task running. Operators can
 request a stop from job details.
+
+## Find work and verify outcomes
+
+Select a stage counter, project or status. Search by title, requester or task ID.
+Audit filters support English and Chinese action labels, IDs, digests and UTC dates.
+Rows show local time. Select an entry to inspect its full UTC timestamp.
+
+**Verify ledger** checks the chain against local roles, tasks, decisions and retained
+results. Content removed through retention cannot be reconstructed or verified again.
+If checks fail, preserve the originals and compare with independently stored evidence.
+Auditors can download the full NDJSON ledger regardless of filters. Save its separate
+JSON receipt to a protected location outside the workspace and installation. It records
+the instance, count, final digest and SHA-256 of the exact bytes.
+
+**Pilot report** selects requests by submission date in UTC and includes later decisions
+up to the current ledger head. Keyword and action filters do not affect this report.
+The median covers time from request to approval or rejection. Negative durations are
+reported separately. The acceptance rate counts accepted results divided by accepted
+plus returned results. A dash or JSON `null` indicates no samples. Recompute from a
+verified export using the same dates. Exporting adds an audit event, so the sequence
+and hash may change between views.
 
 ## Execution and data flow
 
@@ -122,7 +145,8 @@ controls before processing business data. Local storage is not an offline model 
 
 The reviewer inspects proposed edits and may return or accept the result. Export is limited
 to complete UTF-8 text patches of at most 100 files and 2 MiB. A response over 32,000
-characters requires return. Review with `git apply --check change.patch` on a separate
+characters requires return. The workbench replays each patch on a temporary baseline
+and checks the resulting file digests. Review with `git apply --check change.patch` on a separate
 branch. The workbench does not apply patches to the registered project.
 
 ## Offline administration
@@ -143,7 +167,9 @@ Interrupted jobs require inspection. All commands below use the prefix
 | Restore into an existing empty directory | `restore --data ../pilot/restored --file ../pilot/backups/first.sqlite --sha256 BACKUP_SHA256` |
 | Preview content expiry                   | `retention --data ../pilot/data --days 90`                                                     |
 | Apply the preview                        | `retention --data ../pilot/data --days 90 --confirm PREVIEW_DIGEST`                            |
-| Verify exported ledger                   | `verify-audit --file events.ndjson --sha256 LAST_RECORD_DIGEST`                                |
+| Verify the complete export               | `verify-audit --file events.ndjson --receipt events.receipt.json`                              |
+| Recompute a report with optional dates   | `report --file events.ndjson --receipt events.receipt.json --from 2026-12-01 --to 2026-12-31`  |
+| Verify the chain with a legacy digest    | `verify-audit --file events.ndjson --sha256 LAST_RECORD_DIGEST`                                |
 
 After restoring, run `verify-anchor --data ../pilot/restored --sequence N --sha256 LAST_RECORD_DIGEST`
 with the record count and last digest from the latest independent receipt.

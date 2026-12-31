@@ -42,6 +42,7 @@ jobs:
       - run: npm run format:check
       - run: npm test
       - run: npm run test:coverage
+      - run: npm run test:managed:coverage
       - run: node scripts/public-audit.mjs --release
       - run: npm run build:managed
       - name: Package managed workstation and verify extracted payload
@@ -68,6 +69,9 @@ jobs:
         run: |
           archive="codex-work-platform-${GITHUB_REF_NAME}-${{ matrix.suffix }}.tar.gz"
           tar -czf "$archive" -C output/.ci-release .
+          mkdir output/verified-tar
+          tar -xzf "$archive" -C output/verified-tar
+          node --experimental-sqlite scripts/verify-release.mjs output/verified-tar
           if command -v sha256sum >/dev/null 2>&1; then sha256sum "$archive" > "$archive.sha256"; else shasum -a 256 "$archive" > "$archive.sha256"; fi
       - name: Package release (Windows ZIP)
         if: matrix.suffix == 'windows-x64'
@@ -125,6 +129,8 @@ jobs:
             **Managed workstation / 企业受管工作台**
 
             For one controlled computer with separate operator, reviewer and auditor identities, choose the **managed.zip** asset. [部署指南](https://github.com/VELIR5/codex-work-platform/blob/${{ github.ref_name }}/docs/managed.zh-CN.md) · [Administrator guide](https://github.com/VELIR5/codex-work-platform/blob/${{ github.ref_name }}/docs/managed.md)
+
+            下载前请核对版本，使用前请核对同名校验文件。[变更记录 / Changelog](https://github.com/VELIR5/codex-work-platform/blob/${{ github.ref_name }}/CHANGELOG.md)
 
             **Personal workbench / 个人版**
 

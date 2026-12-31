@@ -26,15 +26,15 @@ before running the installer.
 Windows PowerShell:
 
 ```powershell
-(Get-FileHash .\codex-work-platform-v1.2.0-windows-x64.zip -Algorithm SHA256).Hash.ToLower()
-Get-Content .\codex-work-platform-v1.2.0-windows-x64.zip.sha256
+(Get-FileHash .\codex-work-platform-v1.2.1-windows-x64.zip -Algorithm SHA256).Hash.ToLower()
+Get-Content .\codex-work-platform-v1.2.1-windows-x64.zip.sha256
 ```
 
 macOS:
 
 ```bash
-shasum -a 256 codex-work-platform-v1.2.0-macos-arm64.tar.gz
-cat codex-work-platform-v1.2.0-macos-arm64.tar.gz.sha256
+shasum -a 256 codex-work-platform-v1.2.1-macos-arm64.tar.gz
+cat codex-work-platform-v1.2.1-macos-arm64.tar.gz.sha256
 ```
 
 Release scripts are checksum-verifiable but are not signed with a commercial
@@ -69,9 +69,9 @@ Default locations:
 ### macOS arm64
 
 ```bash
-mkdir -p codex-work-platform-v1.2.0 &&
-  tar -xzf codex-work-platform-v1.2.0-macos-arm64.tar.gz -C codex-work-platform-v1.2.0 &&
-  cd codex-work-platform-v1.2.0 &&
+mkdir -p codex-work-platform-v1.2.1 &&
+  tar -xzf codex-work-platform-v1.2.1-macos-arm64.tar.gz -C codex-work-platform-v1.2.1 &&
+  cd codex-work-platform-v1.2.1 &&
   chmod +x ./install-macos.command &&
   CWP_START=1 ./install-macos.command
 ```
@@ -90,10 +90,28 @@ Default locations:
 | Workspaces    | `~/Documents/CodexWorkspace`                      |
 | Backups       | `~/Documents/CodexWorkPlatform Backups`           |
 
+### Linux x64
+
+Check the SHA-256 against GitHub and run the following in the download folder.
+
+```bash
+sha256sum -c codex-work-platform-v1.2.1-linux-x64.tar.gz.sha256 &&
+  mkdir codex-work-platform-v1.2.1-linux &&
+  tar -xzf codex-work-platform-v1.2.1-linux-x64.tar.gz -C codex-work-platform-v1.2.1-linux &&
+  cd codex-work-platform-v1.2.1-linux &&
+  CWP_START=1 sh ./install-linux.sh
+```
+
+The default app and data directories are `app` and `data` under
+`~/.local/share/codex-work-platform`. Projects go under `~/CodexWorkspace`.
+The desktop folder picker uses Zenity or KDialog when available. You can
+also type an absolute path. Keep the terminal open and use the printed
+loopback URL if a browser does not open automatically.
+
 ## First workflow
 
-1. Open **Overview** and select **Verify environment**. A real read-only probe
-   can take up to two minutes.
+1. Open **Overview** and select **Verify environment**. This performs a real
+   read-only model check in an empty temporary directory. Allow two minutes.
 2. Create a project and choose a normal workspace directory.
 3. Create a workflow, add nodes, and save their order.
 4. Dispatch the workflow and handle any high-risk action in **Approvals**.
@@ -102,6 +120,17 @@ Default locations:
 
 If App Server is unavailable but the CLI is ready, the interface automatically
 selects Local Codex CLI so a new task does not use a broken adapter.
+
+Installation and the default `preflight` command only check local prerequisites,
+login status, available port pairs and storage. Add `--verify-execution true`
+to run the live test during preflight. A failed requested test returns a nonzero
+exit code. Live verification and actual tasks can use model quota.
+
+If a start approval expires, inspect the run and retry it if appropriate.
+If a completion decision expires, choose **Request review again** to review
+the existing result without executing the task again. Remove completed workflow
+history via its workflow. If the workbench detects missing history, inspect
+prior changes before launching a new execution.
 
 ## Installed lifecycle commands
 
@@ -141,16 +170,26 @@ node --no-warnings --experimental-sqlite $Manager uninstall --install-root $CwpR
 Keep the returned receipt. `restore-uninstall --receipt <receipt-path>` restores
 the archived application and data.
 
-### macOS
+### macOS and Linux
 
 ```bash
-CWP_ROOT="$HOME/Applications/CodexWorkPlatform"
+case "$(uname -s)" in
+  Darwin) CWP_ROOT="$HOME/Applications/CodexWorkPlatform" ;;
+  Linux) CWP_ROOT="$HOME/.local/share/codex-work-platform/app" ;;
+esac
 MANAGER="$CWP_ROOT/release/bin/platform-manager.mjs"
 
 node --no-warnings --experimental-sqlite "$MANAGER" diagnose --install-root "$CWP_ROOT"
 node --no-warnings --experimental-sqlite "$MANAGER" stop --install-root "$CWP_ROOT"
 node --no-warnings --experimental-sqlite "$MANAGER" enable-autostart --install-root "$CWP_ROOT"
 node --no-warnings --experimental-sqlite "$MANAGER" backup --install-root "$CWP_ROOT" --backup-root "$HOME/Documents/CodexWorkPlatform Backups"
+```
+
+For an upgrade, stop the running service, open a terminal in the verified new
+release folder and set `CWP_ROOT` as above. Keep backups outside all three roots.
+
+```bash
+node --no-warnings --experimental-sqlite ./bin/platform-manager.mjs upgrade --release "$PWD" --install-root "$CWP_ROOT" --backup-root "$HOME/codex-work-platform-backups"
 ```
 
 ## Troubleshooting

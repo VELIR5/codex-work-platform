@@ -1,11 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { writeFile, readFile, appendFile } from "node:fs/promises";
+import { writeFile, readFile, appendFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fixture, samplePolicy } from "./managed-fixture.mjs";
-import { verifyExport, verifyLedger, verifyAnchor } from "../managed/audit.mjs";
+import {
+  verifyExport,
+  verifyLedger,
+  verifyAnchor,
+  sha256,
+} from "../managed/audit.mjs";
+import { verifyDatabase } from "../managed/evidence.mjs";
 import {
   openStore,
   issue,
@@ -52,6 +58,97 @@ async function setup(t, options) {
   return { ...f, op, rev, aud, input, propose, decide, start };
 }
 
+test("background reads never renew idle sessions, and activity cannot extend the absolute deadline", async (t) => {
+  let now = Date.now();
+  const f = await fixture({
+    clock: () => now,
+    policy: { ...samplePolicy, sessionMinutes: 7 },
+  });
+  t.after(f.close);
+  const first = await f.login("operator");
+  now += 4 * 60000;
+  assert.equal((await f.request("/api/policy", first)).status, 200);
+  assert.equal((await f.request("/api/jobs", first)).status, 200);
+  now += 60000;
+  assert.equal(
+    (await f.request("/api/session/activity", first, {})).status,
+    401,
+  );
+  const next = await f.login("operator");
+  now += 4 * 60000;
+  assert.equal(
+    (await f.request("/api/session/activity", next, {})).status,
+    200,
+  );
+  now += 2 * 60000;
+  assert.equal((await f.request("/api/jobs", next)).status, 200);
+  now += 60000;
+  assert.equal((await f.request("/api/jobs", next)).status, 401);
+  assert.equal(
+    (await f.request("/api/audit?filter=SESSION_EXPIRED", "auditor")).events
+      .length,
+    2,
+  );
+});
+
+test("combined filters narrow counts and audit pages without indexing task bodies", async (t) => {
+  const f = await setup(t);
+  const first = await f.propose();
+  await f.propose({ ...f.input, title: "年度计划" }, "second-key");
+  await f.decide(first.id);
+  const jobs = (filter) =>
+    f.request("/api/jobs?" + new URLSearchParams(filter), f.rev);
+  const filtered = await jobs({
+    q: "alex",
+    project: f.input.project,
+    stage: "approved",
+    offset: 300,
+  });
+  assert.deepEqual(filtered.counts, { pending: 1, approved: 1 });
+  assert.equal(filtered.jobs[0].id, first.id);
+  assert.equal(filtered.offset, 0);
+  assert.equal((await jobs({ q: "计划" })).total, 1);
+  assert.equal((await jobs({ q: "PRIVATE" })).total, 1);
+  assert.equal((await jobs({ q: first.id.slice(0, 12) })).total, 1);
+  assert.equal((await jobs({ q: "confidential" })).total, 0);
+  assert.equal((await jobs({ project: "unregistered" })).total, 0);
+  assert.equal((await jobs({ q: "x".repeat(121) })).code, "FILTER_INVALID");
+  const audit = (filter) =>
+    f.request("/api/audit?" + new URLSearchParams(filter), f.aud);
+  const reviewed = await audit({ filter: "审批任务" });
+  assert.equal(reviewed.events.length, 1);
+  const day = reviewed.events[0].time.slice(0, 10);
+  assert.deepEqual(
+    (
+      await audit({
+        action: "REQUEST_REVIEWED",
+        from: day,
+        to: day,
+        filter: "River",
+      })
+    ).events,
+    reviewed.events,
+  );
+  assert.deepEqual(
+    (await audit({ filter: "request reviewed" })).events,
+    reviewed.events,
+  );
+  assert.deepEqual(
+    (
+      await audit({
+        action: "REQUEST_REVIEWED",
+        before: reviewed.events[0].sequence,
+      })
+    ).events,
+    [],
+  );
+  assert.equal((await audit({ from: "2025-02-29" })).code, "FILTER_INVALID");
+  assert.equal(
+    (await audit({ to: "2020-01-01", from: day })).code,
+    "FILTER_INVALID",
+  );
+});
+
 test("managed API authenticates roles, separates duties and exports a verifiable minimized audit trail", async (t) => {
   const {
     request,
@@ -72,6 +169,8 @@ test("managed API authenticates roles, separates duties and exports a verifiable
   assert.equal((await request("/api/jobs")).status, 401);
   assert.equal((await request("/api/jobs", aud)).status, 403);
   assert.equal((await request("/api/audit/export", rev)).status, 403);
+  assert.equal((await request("/api/audit/report", rev)).status, 403);
+  assert.equal((await request("/api/audit/report", op)).status, 403);
   assert.equal((await request("/api/audit", op)).status, 403);
   assert.equal((await request("/api/check", rev, {})).status, 403);
   assert.equal(
@@ -190,6 +289,65 @@ test("managed API authenticates roles, separates duties and exports a verifiable
   const file = path.join(backups, "events.ndjson");
   const head = res.headers.get("x-audit-head");
   await writeFile(file, data);
+  const receipt = {
+    instance: store.instance,
+    sequence: Number(res.headers.get("x-audit-count")),
+    hash: head,
+    fileSha256: res.headers.get("x-audit-sha256"),
+  };
+  assert.equal(receipt.fileSha256, sha256(data));
+  assert.equal((await verifyExport(file, receipt)).hash, head);
+  const receiptFile = path.join(backups, "events.receipt.json");
+  await writeFile(receiptFile, JSON.stringify(receipt));
+  const cli = (...args) =>
+    spawnSync(
+      process.execPath,
+      [
+        "--experimental-sqlite",
+        "managed/cli.mjs",
+        "verify-audit",
+        "--file",
+        file,
+        ...args,
+      ],
+      { encoding: "utf8" },
+    );
+  const verified = cli("--receipt", receiptFile);
+  const stats = await request("/api/audit/report", auditorSession);
+  assert.equal(stats.report.outcomes.accepted, 1);
+  assert.equal(stats.report.acceptancePercent, 100);
+  assert.doesNotMatch(
+    JSON.stringify(stats.report),
+    /alex|river|sky|Private plan|Reviewed programme|confidential/,
+  );
+  const offline = spawnSync(
+    process.execPath,
+    [
+      "--experimental-sqlite",
+      "managed/cli.mjs",
+      "report",
+      "--file",
+      file,
+      "--receipt",
+      receiptFile,
+    ],
+    { encoding: "utf8", windowsHide: true },
+  );
+  assert.equal(offline.status, 0, offline.stdout);
+  assert.deepEqual(JSON.parse(offline.stdout).result, stats.report);
+  assert.equal(verified.status, 0, verified.stdout);
+  assert.equal(cli("--sha256", head, "--receipt", receiptFile).status, 1);
+  for (const edit of [
+    { sequence: 1 },
+    { instance: "other" },
+    { fileSha256: "0".repeat(64) },
+  ])
+    await assert.rejects(
+      verifyExport(file, { ...receipt, ...edit }),
+      /RECEIPT_MISMATCH/,
+    );
+  await writeFile(file, data.trimEnd());
+  await assert.rejects(verifyExport(file, receipt), /RECEIPT_MISMATCH/);
   assert.equal(
     (await verifyExport(file, head)).sequence,
     Number(res.headers.get("x-audit-count")),
@@ -240,6 +398,44 @@ test("policy denies edits, changes to approved inputs, workspace escape and expi
     (await propose(input, "second-key")).code,
     "SNAPSHOT_PRIVATE_OR_LINK",
   );
+});
+
+test("a valid chain alone cannot authorize inconsistent task records", async (t) => {
+  const f = await setup(t);
+  const { id } = await f.propose();
+  await f.decide(id);
+  const { db, instance } = f.store;
+  const before = db
+    .prepare("SELECT expires FROM jobs WHERE id=?")
+    .get(id).expires;
+  db.prepare("UPDATE jobs SET expires=? WHERE id=?").run(
+    "2099-01-01T00:00:00Z",
+    id,
+  );
+  assert.equal((await f.start(id)).code, "JOB_EVIDENCE_MISMATCH");
+  db.prepare("UPDATE jobs SET expires=? WHERE id=?").run(before, id);
+  db.exec("UPDATE principals SET role='auditor' WHERE id='river'");
+  assert.throws(() => verifyDatabase(db), /IDENTITY_EVIDENCE_MISMATCH/);
+  db.exec("UPDATE principals SET role='reviewer' WHERE id='river'");
+  const change = db.prepare("UPDATE decisions SET reason=? WHERE job=?");
+  change.run("changed after review", id);
+  assert.ok(verifyLedger(db, instance).sequence > 0);
+  assert.throws(() => verifyDatabase(db), /JOB_EVIDENCE_MISMATCH/);
+  assert.equal((await f.start(id)).code, "JOB_EVIDENCE_MISMATCH");
+  assert.equal(
+    (await f.request("/api/audit/verify", f.aud, {})).code,
+    "JOB_EVIDENCE_MISMATCH",
+  );
+  const destination = path.join(f.backups, "invalid.sqlite");
+  assert.throws(() => backup(f.store, destination), /JOB_EVIDENCE_MISMATCH/);
+  assert.deepEqual(await readdir(f.backups), []);
+  change.run("Reviewed programme scope", id);
+  assert.ok(verifyDatabase(db).receipt.sequence);
+  db.prepare(
+    "UPDATE jobs SET request=json_set(request,'$.input.prompt','changed') WHERE id=?",
+  ).run(id);
+  await f.stop();
+  assert.throws(() => openStore(f.home), /JOB_EVIDENCE_MISMATCH/);
 });
 
 test("offline administration rotates credentials, rejects stale backups and does not restore old grants", async (t) => {
@@ -341,6 +537,7 @@ test("retention requires a matching preview and preserves the audit ledger and a
       "[archived]",
     );
     assert.ok(verifyLedger(store.db, store.instance).sequence > 1);
+    assert.ok(verifyDatabase(store.db).receipt.sequence);
   } finally {
     store.db.close();
   }
