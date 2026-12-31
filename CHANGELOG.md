@@ -22,6 +22,8 @@
 - Track App Server token usage per run and request manual review when a
   configured token budget cannot be checked against complete usage.
 - Test managed backend coverage and verify every extracted release archive.
+- Resolve workspace aliases consistently and wait for a stopped child to
+  release its port before checking the replacement process identity.
 
 ## [1.2.0] - 2026-12-27
 

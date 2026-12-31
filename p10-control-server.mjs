@@ -2039,6 +2039,8 @@ const server = http.createServer(async (req, res) => {
         ok: ready,
         ready,
         version: workbenchVersion,
+        pid: process.pid,
+        instanceId,
         controlDatabaseStatus: controlDatabase,
         compat,
       });

@@ -46,7 +46,8 @@ test(
     const dataRoot = path.join(dir, "data");
     const workspaceRoot = path.join(dir, "workspace");
     const compatPort = await freePort();
-    const webPort = await freePort();
+    let webPort = await freePort();
+    while (webPort === compatPort) webPort = await freePort();
     const requestToken = crypto.randomBytes(16).toString("hex");
     const configPath = path.join(dir, "config.json");
     const runtimeDirectory = path.join(dataRoot, "runtime");
@@ -150,10 +151,12 @@ test(
       }
     });
     assert.notEqual(recovered.webPid, initialWebPid);
-    const health = await fetch(`http://127.0.0.1:${webPort}/readyz`).then(
-      (response) => response.json(),
+    const health = await fetch(recovered.webUrl + "/readyz").then((response) =>
+      response.json(),
     );
     assert.equal(health.ok, true);
+    assert.equal(health.pid, recovered.webPid);
+    assert.equal(health.instanceId, initial.instanceId);
     const initialCompatPid = recovered.compatPid;
     process.kill(initialCompatPid, "SIGTERM");
     const recoveredCompat = await waitFor(async () => {
@@ -168,12 +171,18 @@ test(
       }
     });
     assert.notEqual(recoveredCompat.compatPid, initialCompatPid);
-    const stop = await fetch(
-      `http://127.0.0.1:${webPort}/__internal/shutdown`,
-      { method: "POST", headers: { "x-cwp-request-token": requestToken } },
+    assert.notEqual(recoveredCompat.webPid, recovered.webPid);
+    const current = await fetch(recoveredCompat.webUrl + "/readyz").then(
+      (response) => response.json(),
     );
+    assert.equal(current.pid, recoveredCompat.webPid);
+    assert.equal(current.instanceId, initial.instanceId);
+    const stop = await fetch(recoveredCompat.webUrl + "/__internal/shutdown", {
+      method: "POST",
+      headers: { "x-cwp-request-token": requestToken },
+    });
     assert.equal(stop.status, 202);
-    await waitFor(() => child.exitCode !== null);
+    await waitFor(() => child.exitCode !== null || child.signalCode !== null);
     assert.equal(child.exitCode, 0, output);
     await assert.rejects(access(runtimePath));
   },
