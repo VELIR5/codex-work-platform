@@ -84,6 +84,10 @@ send({
   },
 });
 if (mode === "disconnect") process.exit(0);
+if (mode === "no-usage") {
+  send({ type: "turn.completed" });
+  process.exit(0);
+}
 send({
   type: "turn.completed",
   usage: {

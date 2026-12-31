@@ -78,6 +78,33 @@ process.stdin.on("data", (chunk) => {
         setTimeout(() => process.exit(23), 40);
         continue;
       }
+      const usage = {
+        inputTokens: 18,
+        outputTokens: 6,
+        cachedInputTokens: 4,
+        reasoningOutputTokens: 2,
+      };
+      setTimeout(() => {
+        send({
+          method: "thread/tokenUsage/updated",
+          params: {
+            threadId,
+            turnId: "turn-" + threadCounter,
+            tokenUsage: { last: usage, total: usage },
+          },
+        });
+        send({
+          method: "thread/tokenUsage/updated",
+          params: {
+            threadId,
+            turnId: "old-turn",
+            tokenUsage: {
+              last: usage,
+              total: { inputTokens: 999, outputTokens: 999 },
+            },
+          },
+        });
+      }, 15);
       setTimeout(
         () =>
           send({

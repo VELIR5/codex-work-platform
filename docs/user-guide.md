@@ -132,6 +132,12 @@ the existing result without executing the task again. Remove completed workflow
 history via its workflow. If the workbench detects missing history, inspect
 prior changes before launching a new execution.
 
+Token budgets are evaluated after a run, when usage is reported. They cannot
+stop billing in advance. If a budget is set and usage is missing or partial,
+the workbench requires manual review of the result even with automatic
+approval enabled. The cost target is informational. Use your provider's
+usage report to reconcile charges.
+
 ## Installed lifecycle commands
 
 ### Windows

@@ -276,6 +276,22 @@ wire_api = "unsupported"
 });
 
 test("Codex JSONL parser keeps structured summaries and redacts tokens", () => {
+  assert.equal(parseCodexJsonLine("null").type, "protocol.invalid_json");
+  assert.equal(
+    parseCodexJsonLine(
+      JSON.stringify({ type: "turn.completed", usage: { input_tokens: 10 } }),
+    ).usage,
+    null,
+  );
+  assert.equal(
+    parseCodexJsonLine(
+      JSON.stringify({
+        type: "turn.completed",
+        usage: { input_tokens: -1, output_tokens: 2 },
+      }),
+    ).usage,
+    null,
+  );
   const fullToken = ["sk", "secretvalue123456"].join("-");
   const maskedToken = ["sk", "4KOu8" + "*".repeat(39) + "RlZj"].join("-");
   const event = parseCodexJsonLine(

@@ -140,7 +140,7 @@ const translations = {
     maxSubagents: "Max subagents",
     subagentModel: "Subagent model",
     subagentReasoning: "Subagent reasoning",
-    tokenBudget: "Token budget",
+    tokenBudget: "Token budget (checked after execution)",
     costBudget: "Cost target (record only)",
     workingDirectory: "Working directory",
     policyManual:
@@ -271,7 +271,7 @@ const translations = {
     maxSubagents: "最大子代理数",
     subagentModel: "子代理模型",
     subagentReasoning: "子代理思考程度",
-    tokenBudget: "Token 预算",
+    tokenBudget: "Token 预算（执行后核对）",
     costBudget: "成本目标（仅记录）",
     workingDirectory: "工作目录",
     policyManual:
@@ -628,6 +628,24 @@ function runCard(run) {
   meta.className = "card-meta";
   meta.textContent = `${run.adapter || "mock"} · ${run.phase || ""} · ${Number(run.progress || 0)}% · ${String(run.id).slice(0, 8)}`;
   article.append(meta);
+  if (run.tokenBudget || Number.isSafeInteger(run.usage?.inputTokens)) {
+    const info = document.createElement("div");
+    info.className = "card-meta" + (run.usageReviewRequired ? " error" : "");
+    const tokens = run.usage?.inputTokens + run.usage?.outputTokens;
+    const total = Number.isSafeInteger(tokens)
+      ? (run.usage?.partial ? "≥ " : "") + tokens.toLocaleString()
+      : "—";
+    info.textContent =
+      "Tokens · " +
+      total +
+      (run.tokenBudget ? " / " + run.tokenBudget.toLocaleString() : "") +
+      (run.usageReviewRequired
+        ? locale === "zh-CN"
+          ? " · 用量不完整，请人工核对"
+          : " · Incomplete usage, review required"
+        : "");
+    article.append(info);
+  }
   if (run.displayError || run.error) {
     const error = document.createElement("div");
     error.className = "card-meta error";

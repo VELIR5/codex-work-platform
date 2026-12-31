@@ -325,12 +325,32 @@ export function loadOfficialChatGptConfig(configPath) {
   }
 }
 
+export function tokenUsage(value) {
+  if (!value || typeof value !== "object") return null;
+  const count = (n) => Number.isSafeInteger(n) && n >= 0;
+  const inputTokens = value.inputTokens ?? value.input_tokens;
+  const outputTokens = value.outputTokens ?? value.output_tokens;
+  if (
+    !count(inputTokens) ||
+    !count(outputTokens) ||
+    !count(inputTokens + outputTokens)
+  )
+    return null;
+  const usage = { inputTokens, outputTokens };
+  const cached = value.cachedInputTokens ?? value.cached_input_tokens;
+  const reasoning =
+    value.reasoningOutputTokens ?? value.reasoning_output_tokens;
+  if (count(cached)) usage.cachedInputTokens = cached;
+  if (count(reasoning)) usage.reasoningOutputTokens = reasoning;
+  return usage;
+}
 export function parseCodexJsonLine(line) {
   const text = String(line ?? "").trim();
   if (!text) return null;
   let raw;
   try {
     raw = JSON.parse(text);
+    if (!raw || typeof raw.type !== "string") throw Error("INVALID_EVENT");
   } catch {
     return {
       type: "protocol.invalid_json",
@@ -348,14 +368,7 @@ export function parseCodexJsonLine(line) {
   else if (raw.error?.message)
     event.summary = sanitizeSummary(raw.error.message);
   else if (raw.message) event.summary = sanitizeSummary(raw.message);
-  if (raw.usage && typeof raw.usage === "object") {
-    event.usage = {
-      inputTokens: Number(raw.usage.input_tokens ?? 0),
-      cachedInputTokens: Number(raw.usage.cached_input_tokens ?? 0),
-      outputTokens: Number(raw.usage.output_tokens ?? 0),
-      reasoningOutputTokens: Number(raw.usage.reasoning_output_tokens ?? 0),
-    };
-  }
+  if (raw.usage) event.usage = tokenUsage(raw.usage);
   const paths = extractArtifactPaths(raw.item);
   if (paths.length) event.artifactPaths = paths;
   return event;
@@ -467,11 +480,27 @@ function runCapture(command, args, options = {}) {
         error: Error("CODEX_PROBE_TIMEOUT"),
       });
     }, options.timeoutMs ?? 5000);
+    const failCapture = (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      void terminateProcessTree(child, options.platform);
+      resolve({ code: null, stdout: "", stderr: "", error });
+    };
+    child.stdin?.once("error", failCapture);
+    child.stdout?.setEncoding("utf8");
+    child.stderr?.setEncoding("utf8");
     child.stdout?.on("data", (chunk) => {
-      stdout += chunk.toString();
+      if (settled) return;
+      if (stdout.length + chunk.length > 4 * 1024 * 1024)
+        return failCapture(Error("CODEX_PROBE_OUTPUT_LIMIT"));
+      stdout += chunk;
     });
     child.stderr?.on("data", (chunk) => {
-      stderr += chunk.toString();
+      if (settled) return;
+      if (stderr.length + chunk.length > 256 * 1024)
+        return failCapture(Error("CODEX_PROBE_OUTPUT_LIMIT"));
+      stderr += chunk;
     });
     if (options.input !== undefined) child.stdin?.end(String(options.input));
     child.once("error", (error) => {
@@ -905,7 +934,7 @@ export class LocalCodexCliAdapter {
               event.type === "item.completed" &&
               event.item?.type === "agent_message",
           )
-          ?.item.text?.trim() === "CODEX_WORK_PLATFORM_PROBE_OK" &&
+          ?.item.text?.trim?.() === "CODEX_WORK_PLATFORM_PROBE_OK" &&
         !events.some((event) => event.type === "turn.failed");
       if (!executionVerified)
         executionProbeDetail = sanitizeSummary(
@@ -1064,6 +1093,8 @@ export class LocalCodexCliAdapter {
       throw Error("ADAPTER_TASK_NOT_RUNNING");
     task.intentionalAction = "PAUSE";
     if (this.platform === "win32") {
+      clearInterval(task.heartbeat);
+      task.heartbeat = null;
       await this.#killTree(task.process.pid);
       task.process = null;
       task.state = "PAUSED";
@@ -1254,15 +1285,22 @@ export class LocalCodexCliAdapter {
     task.startedAt ??= now();
     task.updatedAt = now();
     task.terminalSent = false;
+    task.sawTurnCompleted = false;
+    task.protocolFailed = false;
+    task.stdoutBuffer = "";
+    task.stderrSummary = "";
     task.callbacks?.onEvent?.({
       type: resume ? "adapter.resumed" : "adapter.started",
       summary: resume ? "Codex session resumed" : "Codex process started",
     });
 
     child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk) => this.#consumeStdout(task, chunk));
+    child.stdout.on("data", (chunk) => {
+      if (task.process === child) this.#consumeStdout(task, chunk);
+    });
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk) => {
+      if (task.process !== child) return;
       task.stderrSummary = sanitizeSummary(
         `${task.stderrSummary}\n${chunk}`,
         1600,
@@ -1272,12 +1310,16 @@ export class LocalCodexCliAdapter {
         summary: sanitizeSummary(chunk, 500),
       });
     });
-    child.once("error", (error) =>
-      this.#finish(task, { code: null, signal: null, error }),
-    );
+    const finish = (result) => {
+      if (task.process === child) this.#finish(task, result);
+    };
+    child.once("error", (error) => finish({ code: null, signal: null, error }));
     child.once("close", (code, signal) =>
-      this.#finish(task, { code, signal, error: null }),
+      finish({ code, signal, error: null }),
     );
+    child.stdin.once("error", () => {
+      if (task.process === child) task.protocolFailed = true;
+    });
     task.heartbeat = setInterval(() => {
       if (task.state === "RUNNING")
         task.callbacks?.onHeartbeat?.({
@@ -1291,6 +1333,13 @@ export class LocalCodexCliAdapter {
   }
 
   #consumeStdout(task, chunk) {
+    if (task.stdoutBuffer.length + chunk.length > 16 * 1024 * 1024) {
+      task.protocolFailed = true;
+      task.stdoutBuffer = "";
+      if (task.process?.pid)
+        void this.#killTree(task.process.pid).catch(() => {});
+      return;
+    }
     task.stdoutBuffer += chunk;
     const lines = task.stdoutBuffer.split(/\r?\n/);
     task.stdoutBuffer = lines.pop() ?? "";
@@ -1311,20 +1360,7 @@ export class LocalCodexCliAdapter {
   }
 
   #finish(task, result) {
-    if (task.stdoutBuffer.trim()) {
-      const event = parseCodexJsonLine(task.stdoutBuffer);
-      task.stdoutBuffer = "";
-      if (event) {
-        if (event.threadId) task.threadId = event.threadId;
-        if (event.type === "turn.started") task.sawTurnCompleted = false;
-        if (event.type === "turn.completed") task.sawTurnCompleted = true;
-        if (["turn.failed", "protocol.invalid_json"].includes(event.type))
-          task.protocolFailed = true;
-        if (event.itemType === "agent_message" && event.summary)
-          task.finalSummary = event.summary;
-        task.callbacks?.onEvent?.(event);
-      }
-    }
+    if (task.stdoutBuffer.trim()) this.#consumeStdout(task, "\n");
     clearInterval(task.heartbeat);
     task.heartbeat = null;
     task.process = null;

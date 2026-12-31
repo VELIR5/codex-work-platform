@@ -614,8 +614,21 @@ function requestApproval(run, action, reason, idempotencyKey = null) {
   approval.sourceEventId = event.id;
   return approval;
 }
+function completionReason(run) {
+  if (run.usageReviewRequired)
+    return "Token usage is incomplete. Check the budget before approving the result.";
+  return autoApproveHighRisk
+    ? "Artifact verified; automatic completion policy enabled"
+    : "Artifact verified; operator confirmation is required before completion";
+}
 async function approveAutomatically(approval) {
-  if (!autoApproveHighRisk || !approval || approval.state !== "PENDING")
+  if (
+    !autoApproveHighRisk ||
+    !approval ||
+    approval.state !== "PENDING" ||
+    (approval.action === "COMPLETE" &&
+      findRun(approval.runId)?.usageReviewRequired)
+  )
     return approval;
   return approve(approval.id, {
     decision: "APPROVED",
@@ -769,7 +782,9 @@ function adapterCallbacks(runId) {
           run.phase = estimate.phase;
         }
       }
-      if (adapterEvent.usage)
+      if (adapterEvent.type === "turn.completed")
+        run.usage = adapterEvent.usage ? { ...adapterEvent.usage } : {};
+      else if (adapterEvent.usage)
         run.usage = { ...run.usage, ...adapterEvent.usage };
       const log = {
         ...commonRecord(run.projectId, null, "RECORDED"),
@@ -851,9 +866,16 @@ async function handleAdapterExit(runId, result) {
     );
     return;
   }
-  const totalTokens =
-    Number(run.usage?.inputTokens ?? 0) + Number(run.usage?.outputTokens ?? 0);
-  if (run.tokenBudget && totalTokens > run.tokenBudget) {
+  const totalTokens = run.usage?.inputTokens + run.usage?.outputTokens;
+  run.usageReviewRequired = Boolean(
+    run.tokenBudget &&
+    (!Number.isSafeInteger(totalTokens) || run.usage?.partial),
+  );
+  if (
+    run.tokenBudget &&
+    Number.isSafeInteger(totalTokens) &&
+    totalTokens > run.tokenBudget
+  ) {
     transitionRun(
       run,
       "FAILED",
@@ -898,13 +920,7 @@ async function handleAdapterExit(runId, result) {
       { dispatchState: "COMPLETED", error: null },
     );
     await approveAutomatically(
-      requestApproval(
-        run,
-        "COMPLETE",
-        autoApproveHighRisk
-          ? "Artifact verified; automatic completion policy enabled"
-          : "Artifact verified; operator confirmation is required before completion",
-      ),
+      requestApproval(run, "COMPLETE", completionReason(run)),
     );
     save();
   } catch (error) {
@@ -1776,16 +1792,19 @@ async function recoverPersistedRuns() {
         );
       }
     }
-    if (run.state === "VERIFYING")
+    if (run.state === "VERIFYING") {
+      if (
+        run.tokenBudget &&
+        (!Number.isSafeInteger(
+          run.usage?.inputTokens + run.usage?.outputTokens,
+        ) ||
+          run.usage?.partial)
+      )
+        run.usageReviewRequired = true;
       await approveAutomatically(
-        requestApproval(
-          run,
-          "COMPLETE",
-          autoApproveHighRisk
-            ? "Artifact verified; automatic completion policy enabled"
-            : "Artifact verified; operator confirmation is required before completion",
-        ),
+        requestApproval(run, "COMPLETE", completionReason(run)),
       );
+    }
   }
   for (const execution of state.workflowExecutions) {
     if (!activeRun(execution)) continue;

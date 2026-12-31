@@ -1,7 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  access,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+  chmod,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import http from "node:http";
@@ -1142,6 +1149,73 @@ test("no-progress watchdog terminates a stalled run and writes a system audit re
         item.operator === "system",
     ),
   );
+});
+
+test("a configured token budget requires complete usage even with automatic approvals", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "cwp-p10-token-check-"));
+  const port = await getFreePort(),
+    url = "http://127.0.0.1:" + port;
+  const fixture = path.join(root, "tests", "fixtures", "fake-codex-cli.mjs");
+  let command = path.join(root, "tests", "fixtures", "fake-codex.cmd");
+  if (process.platform !== "win32") {
+    command = path.join(dir, "fake-codex");
+    await writeFile(
+      command,
+      `#!/bin/sh\nexec "${process.execPath}" "${fixture}" "$@"\n`,
+    );
+    await chmod(command, 0o755);
+  }
+  const child = spawn(
+    process.execPath,
+    [
+      path.join(root, "p10-control-server.mjs"),
+      "--db",
+      path.join(dir, "platform.sqlite"),
+      "--workspace-root",
+      dir,
+      "--codex-home",
+      dir,
+      "--port",
+      String(port),
+      "--codex-command",
+      command,
+      "--auto-approve-high-risk",
+      "true",
+    ],
+    {
+      windowsHide: true,
+      stdio: "ignore",
+      env: {
+        ...process.env,
+        FAKE_CODEX_MODE: "no-usage",
+        FAKE_CODEX_AUTH: "1",
+      },
+    },
+  );
+  t.after(async () => {
+    await stopChild(child);
+    await rm(dir, { recursive: true, force: true, maxRetries: 5 });
+  });
+  await waitForHealth(url);
+  const response = await fetch(url + "/api/p10/runs", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      adapter: "local-codex-cli",
+      title: "Budget review",
+      tokenBudget: 10,
+    }),
+  });
+  assert.equal(response.status, 201);
+  const state = await waitForState(url, (s) =>
+    s.approvals.some((a) => a.action === "COMPLETE"),
+  );
+  const review = state.approvals.find((a) => a.action === "COMPLETE");
+  assert.equal(review.state, "PENDING");
+  assert.equal(state.runs[0].usageReviewRequired, true);
+  assert.equal(state.runs[0].state, "VERIFYING");
+  await approveRequest(url, review);
+  await waitForState(url, (s) => s.runs[0].state === "COMPLETED");
 });
 
 test("missing CLI never falls back to mock and restart loss becomes manual intervention", async (t) => {

@@ -19,6 +19,8 @@
 - Keep personal installation checks local by default, choose available
   loopback ports and provide a Linux installer. Check live execution only
   when requested or dispatching work. Report App Server disconnects.
+- Track App Server token usage per run and request manual review when a
+  configured token budget cannot be checked against complete usage.
 - Test managed backend coverage and verify every extracted release archive.
 
 ## [1.2.0] - 2026-12-27

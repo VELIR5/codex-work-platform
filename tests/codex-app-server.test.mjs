@@ -3,7 +3,10 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { CodexAppServerAdapter } from "../codex-app-server-adapter.mjs";
+import {
+  CodexAppServerAdapter,
+  usageSince,
+} from "../codex-app-server-adapter.mjs";
 import {
   CodexAppServerClient,
   appServerSpawnSpec,
@@ -15,6 +18,20 @@ const fixture = path.join(
   "fake-app-server.mjs",
 );
 
+test("App Server subtracts previous thread totals or marks the usage as incomplete", () => {
+  const total = { inputTokens: 200, outputTokens: 60 },
+    last = { inputTokens: 3, outputTokens: 2 };
+  assert.deepEqual(
+    usageSince(total, last, { inputTokens: 180, outputTokens: 40 }),
+    { inputTokens: 20, outputTokens: 20 },
+  );
+  assert.deepEqual(usageSince(total, last, null), { ...last, partial: true });
+  assert.deepEqual(
+    usageSince(total, last, { inputTokens: 210, outputTokens: 65 }),
+    { ...last, partial: true },
+  );
+  assert.equal(usageSince(null, null, null), null);
+});
 test("App Server spawn policy uses the Windows shell only for command wrappers", () => {
   const wrapper = appServerSpawnSpec("codex", ["app-server"], "win32");
   assert.match(wrapper.command, /cmd\.exe$/i);
@@ -146,6 +163,15 @@ test("App Server adapter starts, streams notifications, reads history, and conti
   assert.equal(evidence[0].kind, "result-summary");
   assert.equal(evidence[0].summary, "fake response");
   assert.ok(events.some((event) => event.type === "turn.completed"));
+  assert.deepEqual(
+    events.find((event) => event.type === "turn.completed").usage,
+    {
+      inputTokens: 18,
+      outputTokens: 6,
+      cachedInputTokens: 4,
+      reasoningOutputTokens: 2,
+    },
+  );
   const history = await adapter.readThread("019fake-thread", true);
   assert.equal(history.thread.id, "019fake-thread");
   const followup = await adapter.sendFollowup("019fake-thread", "continue", {

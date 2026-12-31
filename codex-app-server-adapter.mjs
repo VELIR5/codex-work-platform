@@ -1,6 +1,7 @@
 import {
   sanitizeSummary,
   signedInWithChatGpt,
+  tokenUsage,
   accountEnvironment,
 } from "./codex-adapter.mjs";
 import crypto from "node:crypto";
@@ -13,6 +14,21 @@ import {
 } from "./codex-app-server.mjs";
 
 const now = () => new Date().toISOString();
+// Thread totals are cumulative. An inherited thread with no reliable baseline
+// can only provide a lower bound for the current run.
+export function usageSince(total, last, baseline) {
+  const current = tokenUsage(total);
+  if (current && baseline) {
+    const delta = {};
+    for (const field of Object.keys(current))
+      if (Number.isSafeInteger(baseline[field]))
+        delta[field] = current[field] - baseline[field];
+    const usage = tokenUsage(delta);
+    if (usage) return usage;
+  }
+  const recent = tokenUsage(last);
+  return recent ? { ...recent, partial: true } : null;
+}
 const safeText = (value, limit = 1600) => {
   const text = String(value ?? "");
   return text.length > limit ? `${text.slice(0, limit)}…` : text;
@@ -270,6 +286,16 @@ export class CodexAppServerAdapter {
       });
       return;
     }
+    if (method === "thread/tokenUsage/updated") {
+      if (!incomingTurn || !task.turnId || incomingTurn !== task.turnId) return;
+      task.threadUsage = tokenUsage(params.tokenUsage?.total);
+      task.usage = usageSince(
+        task.threadUsage,
+        params.tokenUsage?.last,
+        task.usageBaseline,
+      );
+      return;
+    }
     if (method === "turn/completed") {
       const completed = params.turn?.status === "completed";
       task.state = completed ? "COMPLETED" : "FAILED";
@@ -280,7 +306,7 @@ export class CodexAppServerAdapter {
         threadId,
         turnId: params.turn?.id ?? task.turnId,
         summary: params.turn?.status ?? "unknown",
-        usage: params.turn?.usage ?? null,
+        usage: tokenUsage(params.turn?.usage) ?? task.usage ?? null,
       });
       task.callbacks?.onExit?.({
         state: completed ? "COMPLETED" : "FAILED",
@@ -495,6 +521,7 @@ export class CodexAppServerAdapter {
   async #startTurn(task, callbacks) {
     task.callbacks = callbacks;
     const client = await this.#ensureClient();
+    const inherited = Boolean(task.threadId);
     const threadResponse = task.threadId
       ? await client.resumeThread(task.threadId, {
           cwd: task.cwd,
@@ -512,6 +539,18 @@ export class CodexAppServerAdapter {
       threadResponse.thread?.id ?? threadResponse.id ?? task.threadId;
     if (!task.threadId) throw Error("CODEX_APP_SERVER_THREAD_ID_MISSING");
     const previous = this.threadTasks.get(task.threadId);
+    if (!inherited)
+      task.usageBaseline = {
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedInputTokens: 0,
+        reasoningOutputTokens: 0,
+      };
+    else if (previous !== task)
+      task.usageBaseline =
+        previous?.state === "COMPLETED" ? previous.threadUsage : null;
+    task.threadUsage = null;
+    task.usage = null;
     if (
       previous &&
       previous !== task &&
@@ -526,7 +565,7 @@ export class CodexAppServerAdapter {
       approvalPolicy: task.approvalPolicy,
       sandboxPolicy: { type: sandboxPolicyType(task.sandbox) },
     });
-    task.turnId = turn.turn?.id ?? turn.id ?? null;
+    task.turnId = turn.turn?.id ?? turn.id ?? task.turnId;
     if (task.state !== "STARTING") return publicTask(task);
     task.state = "RUNNING";
     task.phase = "planning";
