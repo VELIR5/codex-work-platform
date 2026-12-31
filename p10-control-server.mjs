@@ -69,8 +69,9 @@ const {
   shutdownToken,
   tickMs,
   watchdogMs,
-  workspaceRoot,
+  workspaceRoot: configuredWorkspace,
 } = loadControlConfig();
+const workspaceRoot = safetyPath(configuredWorkspace);
 const compatClient = new CompatClient({
   baseUrl: compatBase,
   endpoint: compatEndpoint,
@@ -246,16 +247,14 @@ function allowedRoots() {
   return [
     ...new Set(
       [workspaceRoot, ...(state.settings.allowedRoots || [])]
-        .map((root) => path.resolve(root))
+        .map((root) => safetyPath(root))
         .filter((root) => !sensitiveDirectory(root)),
     ),
   ];
 }
 function pathWithinAllowedRoots(candidate) {
   const resolved = safetyPath(candidate);
-  return allowedRoots().some((root) =>
-    pathWithinRoot(resolved, safetyPath(root)),
-  );
+  return allowedRoots().some((root) => pathWithinRoot(resolved, root));
 }
 function defaultProjectRoot(input = null, projectId = null) {
   const candidate = path.resolve(
@@ -270,7 +269,7 @@ function defaultProjectRoot(input = null, projectId = null) {
     throw Error("PROJECT_ROOT_OUTSIDE_ALLOWED_ROOT");
   if (sensitiveDirectory(candidate))
     throw Error("PROJECT_ROOT_SENSITIVE_DIRECTORY");
-  return candidate;
+  return safetyPath(candidate);
 }
 function deleteWorkflow(workflowId, idempotencyKey) {
   const workflow = state.workflows.find((item) => item.id === workflowId);
@@ -2072,14 +2071,13 @@ const server = http.createServer(async (req, res) => {
       return await idempotent(req, res, 200, async (_key, input) => {
         const rawProjectRoot = String(input.projectRoot ?? "").trim();
         if (!rawProjectRoot) throw Error("PROJECT_ROOT_REQUIRED");
-        const projectRoot = path.resolve(rawProjectRoot);
+        const projectRoot = safetyPath(rawProjectRoot);
         if (sensitiveDirectory(projectRoot))
           throw Error("PROJECT_ROOT_SENSITIVE_DIRECTORY");
         if (!fs.existsSync(projectRoot))
           fs.mkdirSync(projectRoot, { recursive: true });
         if (!fs.statSync(projectRoot).isDirectory())
           throw Error("PROJECT_ROOT_NOT_DIRECTORY");
-        fs.mkdirSync(projectRoot, { recursive: true });
         state.settings.allowedRoots = [
           ...new Set([...(state.settings.allowedRoots || []), projectRoot]),
         ];

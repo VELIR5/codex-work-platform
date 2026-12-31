@@ -8,6 +8,9 @@ import {
   rm,
   writeFile,
   chmod,
+  symlink,
+  mkdir,
+  realpath,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -1153,6 +1156,14 @@ test("no-progress watchdog terminates a stalled run and writes a system audit re
 
 test("a configured token budget requires complete usage even with automatic approvals", async (t) => {
   const dir = await mkdtemp(path.join(tmpdir(), "cwp-p10-token-check-"));
+  const workspace = path.join(dir, "actual"),
+    alias = path.join(dir, "alias");
+  await mkdir(workspace);
+  await symlink(
+    workspace,
+    alias,
+    process.platform === "win32" ? "junction" : "dir",
+  );
   const port = await getFreePort(),
     url = "http://127.0.0.1:" + port;
   const fixture = path.join(root, "tests", "fixtures", "fake-codex-cli.mjs");
@@ -1172,7 +1183,7 @@ test("a configured token budget requires complete usage even with automatic appr
       "--db",
       path.join(dir, "platform.sqlite"),
       "--workspace-root",
-      dir,
+      alias,
       "--codex-home",
       dir,
       "--port",
@@ -1207,10 +1218,20 @@ test("a configured token budget requires complete usage even with automatic appr
     }),
   });
   assert.equal(response.status, 201);
-  const state = await waitForState(url, (s) =>
-    s.approvals.some((a) => a.action === "COMPLETE"),
+  const { run } = await response.json();
+  assert.equal(run.cwd, await realpath(workspace));
+  assert.ok(
+    ["RUNNING", "VERIFYING"].includes(run.state),
+    run.error || run.phase,
+  );
+  const state = await waitForState(
+    url,
+    (s) =>
+      s.approvals.some((a) => a.action === "COMPLETE") ||
+      s.runs.some((r) => ["FAILED", "MANUAL_INTERVENTION"].includes(r.state)),
   );
   const review = state.approvals.find((a) => a.action === "COMPLETE");
+  assert.ok(review, state.runs[0].error || state.runs[0].phase);
   assert.equal(review.state, "PENDING");
   assert.equal(state.runs[0].usageReviewRequired, true);
   assert.equal(state.runs[0].state, "VERIFYING");
